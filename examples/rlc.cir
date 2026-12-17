@@ -1,0 +1,8 @@
+Series RLC - measure the voltage across the resistor
+V1 in 0 DC 1 AC 1
+L1 in mid 1m
+C1 mid out 1u
+R1 out 0 10
+.op
+.ac dec 40 100 100k
+.end

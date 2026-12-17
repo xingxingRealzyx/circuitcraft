@@ -1,0 +1,10 @@
+Orion RESET - ideal RC test fixture
+* R5 and C9 from the ESP32-S31 Orion schematic. SW1 open, CHIP_PU unloaded.
+* Assumed linear supply ramp; no MCU model or logic threshold.
+VDD vcc 0 DC 0 AC 1 PWL(0 0 100u 3.3)
+R5 vcc RESET 10k
+C9 RESET 0 1u
+.op
+.ac dec 10 1 1k
+.tran 10u 50m
+.end

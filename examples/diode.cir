@@ -1,0 +1,8 @@
+Generic diode clamp - illustrative parameters only
+V1 supply 0 3.3
+R1 supply out 1k
+D1 out 0 demo
+.model demo D(IS=1e-12 N=1.5)
+.op
+.dc V1 0 3.3 0.1
+.end

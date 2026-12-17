@@ -1,0 +1,234 @@
+//! Independent circuit solver. The only input is a UTF-8 SPICE subset.
+//! No file lookup, external tools or project-specific component knowledge.
+mod axis;
+mod circuit;
+mod matrix;
+mod parser;
+mod solver;
+
+use circuit::{Analysis, Circuit, Kind};
+use num_complex::Complex64 as C;
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use solver::{Mode, Solver};
+use std::collections::BTreeMap;
+
+pub const MAX_INPUT_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Debug, Serialize)]
+pub struct Report {
+    pub format: &'static str,
+    pub version: &'static str,
+    pub title: String,
+    pub input_sha256: String,
+    pub temperature_c: f64,
+    pub analyses: Vec<AnalysisResult>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "kind", rename_all = "lowercase")]
+pub enum AnalysisResult {
+    Op {
+        #[serde(flatten)]
+        data: Traces<f64>,
+    },
+    Dc {
+        source: String,
+        unit: &'static str,
+        values: Vec<f64>,
+        #[serde(flatten)]
+        data: Traces<f64>,
+    },
+    Ac {
+        frequency_hz: Vec<f64>,
+        #[serde(flatten)]
+        data: Traces<[f64; 2]>,
+    },
+    Tran {
+        time_s: Vec<f64>,
+        #[serde(flatten)]
+        data: Traces<f64>,
+    },
+}
+
+/// Keys preserve node and component spelling. AC samples are [real, imaginary].
+#[derive(Debug, Default, Serialize)]
+pub struct Traces<T> {
+    pub voltages_v: BTreeMap<String, Vec<T>>,
+    pub currents_a: BTreeMap<String, Vec<T>>,
+}
+
+impl<T> Traces<T> {
+    fn push(&mut self, c: &Circuit, x: &[C], currents: Vec<C>, convert: fn(C) -> T) {
+        for (node, &v) in c.nodes.iter().zip(x).skip(1) {
+            self.voltages_v
+                .entry(node.clone())
+                .or_default()
+                .push(convert(v));
+        }
+        for (e, i) in c.elements.iter().zip(currents) {
+            self.currents_a
+                .entry(e.name.clone())
+                .or_default()
+                .push(convert(i));
+        }
+    }
+}
+
+fn real(z: C) -> f64 {
+    z.re
+}
+
+struct Run<'a> {
+    solver: Solver<'a>,
+    op: Option<Vec<C>>,
+    remaining: usize,
+}
+
+impl Run<'_> {
+    fn bias(&mut self) -> Result<Vec<C>, String> {
+        if let Some(op) = &self.op {
+            return Ok(op.clone());
+        }
+        let x = self
+            .solver
+            .solve(Mode::Bias, &self.solver.initial())
+            .map_err(|s| format!("operating point: {s}"))?;
+        self.op = Some(x.clone());
+        Ok(x)
+    }
+
+    fn reserve(&mut self, count: usize) -> Result<(), String> {
+        self.remaining = self
+            .remaining
+            .checked_sub(count)
+            .ok_or("report exceeds sample budget")?;
+        Ok(())
+    }
+
+    fn analyze(&mut self, analysis: &Analysis) -> Result<AnalysisResult, String> {
+        let circuit = self.solver.circuit;
+        match *analysis {
+            Analysis::Op => {
+                self.reserve(1)?;
+                let mut data = Traces::default();
+                let x = self.bias()?;
+                data.push(circuit, &x, self.solver.currents(Mode::Bias, &x)?, real);
+                Ok(AnalysisResult::Op { data })
+            }
+            Analysis::Dc {
+                ref source,
+                start,
+                stop,
+                step,
+            } => {
+                let values = axis::sweep(start, stop, step)?;
+                self.reserve(values.len())?;
+                let unit = if circuit
+                    .elements
+                    .iter()
+                    .any(|e| e.name == *source && matches!(e.kind, Kind::V(_)))
+                {
+                    "V"
+                } else {
+                    "A"
+                };
+                let mut data = Traces::default();
+                let mut x = self.solver.initial();
+                for &v in &values {
+                    let mode = Mode::Dc(source, v);
+                    x = self
+                        .solver
+                        .solve(mode, &x)
+                        .map_err(|s| format!("{source}={v} {unit}: {s}"))?;
+                    data.push(circuit, &x, self.solver.currents(mode, &x)?, real);
+                }
+                Ok(AnalysisResult::Dc {
+                    source: source.clone(),
+                    unit,
+                    values,
+                    data,
+                })
+            }
+            Analysis::Ac {
+                scale,
+                count,
+                start,
+                stop,
+            } => {
+                let frequency_hz = axis::frequencies(scale, count, start, stop)?;
+                self.reserve(frequency_hz.len())?;
+                // Only nonlinear models need a DC linearization. A capacitor
+                // divider can have a unique phasor solution without a DC path.
+                let bias = if self.solver.needs_ac_bias() {
+                    self.bias()?
+                } else {
+                    self.solver.initial()
+                };
+                let mut data = Traces::default();
+                for &f in &frequency_hz {
+                    let mode = Mode::Ac(f, &bias);
+                    let x = self
+                        .solver
+                        .solve(mode, &bias)
+                        .map_err(|s| format!("{f} Hz: {s}"))?;
+                    data.push(circuit, &x, self.solver.currents(mode, &x)?, |v| {
+                        [v.re, v.im]
+                    });
+                }
+                Ok(AnalysisResult::Ac { frequency_hz, data })
+            }
+            Analysis::Tran { step, stop } => {
+                let time_s = axis::times(circuit, step, stop)?;
+                self.reserve(time_s.len())?;
+                let mut last = self.bias()?;
+                let mut data = Traces::default();
+                data.push(
+                    circuit,
+                    &last,
+                    self.solver.currents(Mode::Bias, &last)?,
+                    real,
+                );
+                for pair in time_s.windows(2) {
+                    let (t0, t) = (pair[0], pair[1]);
+                    let (next, currents) = self
+                        .solver
+                        .advance(t0, t, &last)
+                        .map_err(|s| format!("t={t} s: {s}"))?;
+                    data.push(circuit, &next, currents, real);
+                    last = next;
+                }
+                Ok(AnalysisResult::Tran { time_s, data })
+            }
+        }
+    }
+}
+
+/// Run all directives or return a diagnostic. Failed runs never return partial data.
+pub fn solve(netlist: &str) -> Result<Report, String> {
+    if netlist.len() > MAX_INPUT_BYTES {
+        return Err("netlist exceeds 2 MiB".into());
+    }
+    let c = parser::parse(netlist)?;
+    let solver = Solver::new(&c)?;
+    let mut run = Run {
+        solver,
+        op: None,
+        remaining: axis::MAX_POINTS.min(2_000_000 / (c.nodes.len() + c.elements.len())),
+    };
+    let mut analyses = Vec::new();
+    for (i, analysis) in c.analyses.iter().enumerate() {
+        analyses.push(
+            run.analyze(analysis)
+                .map_err(|s| format!("analysis {}: {s}", i + 1))?,
+        );
+    }
+    Ok(Report {
+        format: "circuitcraft.result/1",
+        version: env!("CARGO_PKG_VERSION"),
+        title: c.title,
+        input_sha256: format!("{:x}", Sha256::digest(netlist.as_bytes())),
+        temperature_c: solver::TEMP_C,
+        analyses,
+    })
+}
