@@ -1,0 +1,10 @@
+CMOS
+VDD vdd 0 3.3
+Vin in 0 1.65
+M1 out in 0 0 nn
+M2 out in vdd vdd pp
+.model nn NMOS(VTO=0.65 KP=1m LAMBDA=0.02)
+.model pp PMOS(VTO=-0.65 KP=1m LAMBDA=0.02)
+.op
+.dc Vin 0 3.3 0.05
+.end

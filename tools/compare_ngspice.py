@@ -16,6 +16,11 @@ ROOT = Path(__file__).resolve().parents[1]
 CASES = {
     "orion-reset": ("reset", {"tran": 2e-3, "ac": 1e-8}),
     "diode": ("out", {"op": 1e-6, "dc": 1e-6}),
+    "mos-stage": ("out", {"op": 1e-6, "dc": 1e-6, "ac": 1e-6, "tran": 1e-4}),
+    "bjt-stage": ("out", {"op": 1e-5, "dc": 1e-5, "ac": 1e-5}),
+    "pnp-stage": ("out", {"op": 1e-5, "dc": 1e-5, "ac": 1e-5, "tran": 2e-4}),
+    "cmos": ("out", {"op": 1e-5, "dc": 1e-5}),
+    "feedback": ("out", {"op": 1e-8, "ac": 1e-8, "tran": 1e-4}),
     "rlc": ("out", {"ac": 1e-8}),
 }
 
@@ -74,8 +79,11 @@ def compare(analysis, node, data):
             checked = [(axis[0], ref_axis[0]), (axis[-1], ref_axis[-1])]
         else:
             checked = zip(axis, ref_axis)
+        # Accumulated floating-point DC increments can miss 0 V by a few
+        # ulps of the sweep endpoints even with identical sample counts.
+        atol = max(1e-15, 8 * math.ulp(max(map(abs, axis)))) if kind == "dc" else 1e-15
         if len(axis) != len(actual) or any(
-            not math.isclose(a, b, rel_tol=1e-10, abs_tol=1e-15) for a, b in checked
+            not math.isclose(a, b, rel_tol=1e-10, abs_tol=atol) for a, b in checked
         ):
             raise ValueError(f"{kind}: incompatible sample grids")
     errors = [abs(a - b) for a, b in zip(actual, expected)]

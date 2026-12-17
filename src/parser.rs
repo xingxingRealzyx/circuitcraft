@@ -20,8 +20,9 @@ pub(crate) fn parse(text: &str) -> Parsed<Circuit> {
         nodes: vec!["0".into()],
         elements: Vec::new(),
         analyses: Vec::new(),
-        models: HashMap::new(),
     };
+    let mut models = HashMap::new();
+    let mut pending = vec![];
     let mut nodes = HashMap::from([("0".to_string(), 0)]);
     let mut names = HashMap::new();
     let mut directives = Vec::new();
@@ -44,54 +45,51 @@ pub(crate) fn parse(text: &str) -> Parsed<Circuit> {
             ".end" if words.len() == 1 => ended = true,
             ".op" | ".tran" | ".ac" | ".dc" => directives.push((line, words)),
             ".model" => {
-                let (model, diode) = diode_model(&words[1..]).map_err(at)?;
-                if c.models.insert(model.clone(), diode).is_some() {
+                let (model, data) = parse_model(&words[1..]).map_err(at)?;
+                if models.insert(model.clone(), data).is_some() {
                     return Err(at(format!("duplicate model {model}")));
                 }
             }
             _ if key.starts_with('.') => return Err(at(format!("unsupported directive {name}"))),
             _ => {
-                let [_, p, n, args @ ..] = words.as_slice() else {
-                    return Err(at(format!("missing terminals for {name}")));
-                };
-                if ![name, p, n].into_iter().all(identifier) {
-                    return Err(at("invalid element or node name".into()));
+                if !identifier(name) {
+                    return Err(at("invalid element name".into()));
                 }
-                let kind = element(key.as_bytes()[0], args).map_err(at)?;
-                if names.insert(key, c.elements.len()).is_some() {
+                if names.insert(key, pending.len()).is_some() {
                     return Err(at(format!("duplicate element {name}")));
                 }
-                let mut node = |s: &str| {
-                    *nodes.entry(s.to_ascii_lowercase()).or_insert_with(|| {
-                        c.nodes.push(s.to_owned());
-                        c.nodes.len() - 1
-                    })
-                };
-                c.elements.push(Element {
-                    name: name.to_owned(),
-                    p: node(p),
-                    n: node(n),
-                    kind,
-                    line,
-                });
+                pending.push((line, words));
             }
         }
     }
     if !ended {
         return Err(format!("line {line}: missing .end"));
     }
-    if c.elements.is_empty() || directives.is_empty() {
+    if pending.is_empty() || directives.is_empty() {
         return Err(format!(
             "line {line}: at least one element and one analysis are required"
         ));
     }
     // Both models and swept sources may be defined after their first use.
-    for e in &c.elements {
-        if let Kind::D(model) = &e.kind
-            && !c.models.contains_key(model)
-        {
-            return Err(format!("line {}: unknown diode model {model}", e.line));
-        }
+    for (line, words) in pending {
+        let node = |s: &str| {
+            if !identifier(s) {
+                return Err(format!("invalid node name {s}"));
+            }
+            Ok(*nodes.entry(s.to_ascii_lowercase()).or_insert_with(|| {
+                c.nodes.push(s.to_owned());
+                c.nodes.len() - 1
+            }))
+        };
+        let (p, n, kind) =
+            element(&words, &models, node).map_err(|e| format!("line {line}: {e}"))?;
+        c.elements.push(Element {
+            name: words[0].to_owned(),
+            p,
+            n,
+            kind,
+            line,
+        });
     }
     for (line, words) in directives {
         let a = analysis(&words, &names, &c.elements).map_err(|e| format!("line {line}: {e}"))?;
@@ -100,13 +98,13 @@ pub(crate) fn parse(text: &str) -> Parsed<Circuit> {
     Ok(c)
 }
 
-fn identifier(s: &str) -> bool {
+pub(crate) fn identifier(s: &str) -> bool {
     !s.is_empty()
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"_.:/+-[]#".contains(&b))
 }
 
-fn tokens(mut s: &str) -> Vec<&str> {
+pub(crate) fn tokens(mut s: &str) -> Vec<&str> {
     let mut words = Vec::new();
     while !s.is_empty() {
         let end = s
@@ -158,55 +156,8 @@ fn positive(token: &str) -> Parsed<f64> {
     Ok(value)
 }
 
-fn element(prefix: u8, args: &[&str]) -> Parsed<Kind> {
-    match (prefix, args) {
-        (b'r', [value]) => Ok(Kind::R(positive(value)?)),
-        (b'c', [value]) => Ok(Kind::C(positive(value)?)),
-        (b'l', [value]) => Ok(Kind::L(positive(value)?)),
-        (b'd', [name]) if identifier(name) => Ok(Kind::D(name.to_ascii_lowercase())),
-        (b'v', _) => source(args).map(Kind::V),
-        (b'i', _) => source(args).map(Kind::I),
-        _ => Err("unsupported element or invalid parameters".into()),
-    }
-}
-
-fn diode_model(args: &[&str]) -> Parsed<(String, Diode)> {
-    let [name, kind, tail @ ..] = args else {
-        return Err("expected .model name D(...)".into());
-    };
-    if !identifier(name) || !kind.eq_ignore_ascii_case("d") {
-        return Err("only named D models are supported".into());
-    }
-    let mut args = match tail {
-        [] => &[][..],
-        ["(", body @ .., ")"] => body,
-        _ => return Err("expected parenthesized diode parameters".into()),
-    };
-    let (mut is, mut n) = (None, None);
-    while !args.is_empty() {
-        let [key, "=", value, rest @ ..] = args else {
-            return Err("expected diode parameter=value".into());
-        };
-        match key.to_ascii_lowercase().as_str() {
-            "is" if is.is_none() => is = Some(positive(value)?),
-            "n" if n.is_none() => n = Some(positive(value)?),
-            _ => return Err(format!("unknown or duplicate diode parameter {key}")),
-        }
-        args = match rest {
-            [","] => return Err("trailing comma in diode parameters".into()),
-            [",", more @ ..] => more,
-            _ => rest,
-        };
-    }
-    Ok((
-        name.to_ascii_lowercase(),
-        Diode {
-            is: is.unwrap_or(1e-14),
-            n: n.unwrap_or(1.0),
-        },
-    ))
-}
-
+pub(crate) mod models;
+use models::{element, parse_model};
 fn pwl(args: &[&str]) -> Parsed<Vec<(f64, f64)>> {
     let mut data = Vec::new();
     let mut time = None;
@@ -350,8 +301,11 @@ mod tests {
         assert_eq!(c.nodes, ["0", "Out"]);
         assert_eq!(c.elements[1].p, 1);
         assert_eq!(c.elements[1].line, 5);
-        assert_eq!(c.models["mod"].is, 2e-12);
-        assert_eq!(c.models["mod"].n, 1.5);
+        let Kind::D(d) = c.elements[1].kind else {
+            panic!()
+        };
+        assert_eq!(d.is, 2e-12);
+        assert_eq!(d.n, 1.5);
         assert!(matches!(&c.analyses[0], Analysis::Dc {source, ..} if source == "V1"));
     }
 

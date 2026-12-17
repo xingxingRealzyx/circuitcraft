@@ -1,0 +1,15 @@
+{
+  "netlist": "Resistor divider\nV1 in 0 3.3\nR1 in out 10k\nR2 out 0 10k\n.op\n.end\n",
+  "target": "out",
+  "study": {
+    "kind": "corners",
+    "parts": [
+      {"reference": "R1", "tolerance_pct": 5},
+      {"reference": "R2", "tolerance_pct": 5}
+    ],
+    "probe": "voltage",
+    "measure": "last",
+    "lower": 1.6,
+    "upper": 1.7
+  }
+}

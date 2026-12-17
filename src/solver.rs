@@ -1,6 +1,9 @@
 //! Modified nodal analysis. Unknowns are node voltages (including a fixed
-//! ground) followed by currents through independent voltages, C and L.
-//! All element currents flow from their first terminal to their second.
+//! ground), branch currents and op amp states. Report current entering pin 1.
+mod devices;
+mod transient;
+pub(crate) use transient::StepControl;
+
 use crate::circuit::{Circuit, Diode, Element, Kind, Source};
 use crate::matrix::Matrix;
 use num_complex::Complex64 as C;
@@ -13,7 +16,8 @@ const MAX_ITERATIONS: usize = 100;
 pub(crate) struct Solver<'a> {
     pub circuit: &'a Circuit,
     labels: Vec<String>,
-    nonlinear: Vec<(&'a Element, Diode)>,
+    nonlinear: Vec<&'a Element>,
+    amps: Vec<(&'a Element, usize)>,
 }
 
 #[derive(Clone, Copy)]
@@ -123,10 +127,19 @@ impl<'a> Solver<'a> {
     pub fn new(circuit: &'a Circuit) -> Result<Self, String> {
         let mut labels: Vec<_> = circuit.nodes.iter().map(|n| format!("V({n})")).collect();
         let mut nonlinear = Vec::new();
+        let mut amps = Vec::new();
         for e in &circuit.elements {
             match &e.kind {
-                Kind::V(_) | Kind::C(_) | Kind::L(_) => labels.push(format!("I({})", e.name)),
-                Kind::D(model) => nonlinear.push((e, circuit.models[model])),
+                Kind::E { .. } | Kind::V(_) | Kind::C(_) | Kind::L(_) => {
+                    labels.push(format!("I({})", e.name))
+                }
+                Kind::D(_) | Kind::Q { .. } | Kind::M { .. } => nonlinear.push(e),
+                Kind::A { .. } => {
+                    amps.push((e, labels.len()));
+                    labels.push(format!("I({})", e.name));
+                    labels.push(format!("pole({})", e.name));
+                    labels.push(format!("rate({})", e.name));
+                }
                 _ => {}
             }
         }
@@ -137,18 +150,25 @@ impl<'a> Solver<'a> {
             circuit,
             labels,
             nonlinear,
+            amps,
         })
     }
 
     pub fn needs_ac_bias(&self) -> bool {
-        !self.nonlinear.is_empty()
+        !self.nonlinear.is_empty() || !self.amps.is_empty()
     }
 
     pub fn initial(&self) -> Vec<C> {
         vec![C::ZERO; self.labels.len()]
     }
 
-    fn linearize(&self, mode: Mode<'_>, guess: &[C]) -> Result<Vec<C>, String> {
+    fn linearize(
+        &self,
+        mode: Mode<'_>,
+        guess: &[C],
+        first: bool,
+        seed_mos: bool,
+    ) -> Result<Vec<C>, String> {
         let mut a = Matrix::new(self.labels.len());
         let mut branch = self.circuit.nodes.len();
         for e in &self.circuit.elements {
@@ -156,17 +176,56 @@ impl<'a> Solver<'a> {
             let (g, offset) = match &e.kind {
                 Kind::R(r) => (1.0 / r, C::ZERO),
                 Kind::I(s) => (0.0, mode.source(&e.name, s)),
-                Kind::D(name) => {
-                    let voltage = e.voltage(guess).re;
-                    let (i, g) = self.circuit.models[name]
-                        .current_and_slope(voltage)
+                Kind::D(_) | Kind::Q { .. } | Kind::M { .. } => {
+                    let (main, extra) = e
+                        .flows(guess)
                         .map_err(|s| format!("line {} ({}): {s}", e.line, e.name))?;
-                    let dc = if matches!(mode, Mode::Ac(..)) {
-                        0.0
+                    let ac = matches!(mode, Mode::Ac(..));
+                    main.stamp(&mut a, guess, ac);
+                    if let Some(flow) = extra {
+                        flow.stamp(&mut a, guess, ac);
+                    }
+                    // A floating, initially off MOS pair can prevent the first
+                    // Newton step. A temporary D-S conductance only seeds it.
+                    if seed_mos && matches!(e.kind, Kind::M { .. }) {
+                        (1e-6, C::ZERO)
                     } else {
-                        i - g * voltage
+                        continue;
+                    }
+                }
+                Kind::A {
+                    plus,
+                    minus,
+                    high,
+                    low,
+                    model,
+                } => {
+                    let (k, pole, rate) = (branch, branch + 1, branch + 2);
+                    branch += 3;
+                    // tau*dP/dt + P = AOL * (V+ - V-). Store the conjugate
+                    // tau*dP/dt too, just like a capacitor's branch current.
+                    let (coef, hist) = mode.companion(model.tau, |x| x[pole], |x| x[rate]);
+                    a.add(rate, rate, 1.);
+                    a.add(rate, pole, -coef);
+                    a.rhs(rate, hist);
+                    a.add(pole, pole, 1.);
+                    a.add(pole, rate, 1.);
+                    a.add(pole, *plus, -model.gain);
+                    a.add(pole, *minus, model.gain);
+                    // The output is a rail-limited Thevenin source. Try
+                    // the linear region first even after a saturated step.
+                    let target = if !first && guess[pole].re > guess[*high].re {
+                        *high
+                    } else if !first && guess[pole].re < guess[*low].re {
+                        *low
+                    } else {
+                        pole
                     };
-                    (g, C::from(dc))
+                    a.add(p, k, 1.);
+                    a.add(k, p, 1.);
+                    a.add(k, k, -model.rout);
+                    a.add(k, target, -1.);
+                    continue;
                 }
                 kind => {
                     // The branch equation is av * (Vp - Vn) + ai * I = rhs.
@@ -174,6 +233,11 @@ impl<'a> Solver<'a> {
                     branch += 1;
                     let (av, ai, rhs) = match kind {
                         Kind::V(s) => (C::ONE, C::ZERO, mode.source(&e.name, s)),
+                        Kind::E { plus, minus, gain } => {
+                            a.add(k, *plus, -gain);
+                            a.add(k, *minus, *gain);
+                            (C::ONE, C::ZERO, C::ZERO)
+                        }
                         Kind::C(c) => {
                             let (rate, history) = mode.companion(*c, |x| e.voltage(x), |x| x[k]);
                             (-rate, C::ONE, history)
@@ -206,24 +270,32 @@ impl<'a> Solver<'a> {
 
     pub fn solve(&self, mode: Mode<'_>, seed: &[C]) -> Result<Vec<C>, String> {
         if let Mode::Ac(_, bias) = mode {
-            return self.linearize(mode, bias);
+            return self.linearize(mode, bias, false, false);
         }
-        if self.nonlinear.is_empty() {
-            return self.linearize(mode, seed);
+        if !self.needs_ac_bias() {
+            return self.linearize(mode, seed, false, false);
         }
         let mut x = seed.to_vec();
-        for _ in 0..MAX_ITERATIONS {
-            let next = self.linearize(mode, &x)?;
-            // Limit only the iteration step, never the final Shockley current.
-            let mut damping = 1.0_f64;
-            for &(e, model) in &self.nonlinear {
-                let old = e.voltage(&x).re;
-                let new = e.voltage(&next).re;
-                let upper = old.max(0.0) + 4.0 * model.n * VT;
-                if new > upper {
-                    damping = damping.min((upper - old) / (new - old));
+        for step in 0..MAX_ITERATIONS {
+            let next = match self.linearize(mode, &x, step == 0, false) {
+                Ok(next) => next,
+                Err(_)
+                    if step == 0
+                        && self
+                            .nonlinear
+                            .iter()
+                            .any(|e| matches!(e.kind, Kind::M { .. })) =>
+                {
+                    x = self.linearize(mode, &x, true, true)?;
+                    continue;
                 }
-            }
+                Err(e) => return Err(e),
+            };
+            let damping = self
+                .nonlinear
+                .iter()
+                .map(|e| e.damping(&x, &next))
+                .fold(1., f64::min);
             if damping == 1.0
                 && next
                     .iter()
@@ -232,14 +304,31 @@ impl<'a> Solver<'a> {
             {
                 // Check the true nonlinear current against the tangent just solved.
                 let mut converged = true;
-                for &(e, model) in &self.nonlinear {
-                    let old = e.voltage(&x).re;
-                    let new = e.voltage(&next).re;
-                    let (i0, g) = model.current_and_slope(old)?;
-                    let (i1, _) = model.current_and_slope(new)?;
-                    if (i1 - i0 - g * (new - old)).abs() > 1e-12 + 1e-8 * i1.abs() {
-                        converged = false;
+                for &e in &self.nonlinear {
+                    let (a, b) = e.flows(&x)?;
+                    let (c, d) = e.flows(&next)?;
+                    converged &= a.consistent(&c, &x, &next);
+                    if let (Some(b), Some(d)) = (b, d) {
+                        converged &= b.consistent(&d, &x, &next)
                     }
+                }
+                for &(e, k) in &self.amps {
+                    let Kind::A {
+                        high, low, model, ..
+                    } = e.kind
+                    else {
+                        unreachable!()
+                    };
+                    let (hi, lo) = (next[high].re, next[low].re);
+                    if hi < lo {
+                        return Err(format!(
+                            "line {} ({}): reversed OPAMP supply rails",
+                            e.line, e.name
+                        ));
+                    }
+                    let expected = next[k + 1].re.clamp(lo, hi);
+                    converged &= (next[e.p].re - model.rout * next[k].re - expected).abs()
+                        <= 1e-12 + 1e-9 * expected.abs();
                 }
                 if converged {
                     return Ok(next);
@@ -254,75 +343,6 @@ impl<'a> Solver<'a> {
         ))
     }
 
-    pub fn advance(&self, t0: f64, t: f64, previous: &[C]) -> Result<(Vec<C>, Vec<C>), String> {
-        // The report grid already contains every PWL corner. Resolve each
-        // active ramp with at least eight integration intervals, even when
-        // the requested sampling period is longer than the entire ramp.
-        let mid = t0 + 0.5 * (t - t0);
-        let subdivisions = self
-            .circuit
-            .elements
-            .iter()
-            .filter_map(|e| {
-                let (Kind::V(src) | Kind::I(src)) = &e.kind else {
-                    return None;
-                };
-                let j = src.pwl.partition_point(|p| p.0 < mid);
-                let &(a, va) = src.pwl.get(j.checked_sub(1)?)?;
-                let &(b, vb) = src.pwl.get(j)?;
-                (va != vb).then_some((8.0 * ((t - t0) / (b - a))).ceil() as usize)
-            })
-            .max()
-            .unwrap_or(1)
-            .clamp(1, 8);
-        if subdivisions == 1 {
-            return self.integrate(t0, t, previous);
-        }
-        let mut last = t0;
-        let mut x = previous.to_vec();
-        for i in 1..subdivisions {
-            let next = t0 + (t - t0) * (i as f64 / subdivisions as f64);
-            x = self.integrate(last, next, &x)?.0;
-            last = next;
-        }
-        self.integrate(last, t, &x)
-    }
-
-    fn integrate(&self, t0: f64, t: f64, previous: &[C]) -> Result<(Vec<C>, Vec<C>), String> {
-        let step = t - t0;
-        let finish = |mode, seed: &[C]| {
-            let next = self.solve(mode, seed)?;
-            let currents = self.currents(mode, &next)?;
-            Ok((next, currents))
-        };
-        // Explicit DC different from PWL(0) is an ideal step. Start it with
-        // backward Euler so a fictitious half-rise is not introduced.
-        if t0 == 0.0
-            && self.circuit.elements.iter().any(|e| match &e.kind {
-                Kind::V(s) | Kind::I(s) => s.pwl.first().is_some_and(|&(_, v)| v != s.dc),
-                _ => false,
-            })
-        {
-            return finish(Mode::Time(t, History::Euler { step, previous }), previous);
-        }
-        let mid = t0 + GAMMA * step;
-        let stage = self.solve(
-            Mode::Time(mid, History::Trapezoid { step, previous }),
-            previous,
-        )?;
-        finish(
-            Mode::Time(
-                t,
-                History::Bdf {
-                    step,
-                    previous,
-                    stage: &stage,
-                },
-            ),
-            &stage,
-        )
-    }
-
     pub fn currents(&self, mode: Mode<'_>, x: &[C]) -> Result<Vec<C>, String> {
         let mut branch = self.circuit.nodes.len();
         self.circuit
@@ -332,13 +352,17 @@ impl<'a> Solver<'a> {
                 let current = match &e.kind {
                     Kind::I(s) => mode.source(&e.name, s),
                     Kind::R(r) => e.voltage(x) / *r,
-                    Kind::D(name) => {
-                        let d = self.circuit.models[name];
+                    Kind::D(_) | Kind::M { .. } | Kind::Q { .. } => {
                         if let Mode::Ac(_, bias) = mode {
-                            e.voltage(x) * d.current_and_slope(e.voltage(bias).re)?.1
+                            e.flows(bias)?.0.differential(x)
                         } else {
-                            C::from(d.current_and_slope(e.voltage(x).re)?.0)
+                            C::from(e.flows(x)?.0.current())
                         }
+                    }
+                    Kind::A { .. } => {
+                        let current = x[branch];
+                        branch += 3;
+                        current
                     }
                     _ => {
                         let current = x[branch];

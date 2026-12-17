@@ -1,0 +1,11 @@
+Common-source amplifier, illustrative LEVEL 1 parameters
+VD supply 0 5
+VG gate 0 DC 1.6 AC 1 PWL(0 1.6 1u 1.8 2u 1.6)
+RL supply out 1k
+M1 out gate 0 0 channel W=2u L=1u
+.model channel NMOS(LEVEL=1 KP=1m VTO=1 LAMBDA=0.02)
+.op
+.dc VG 0 3.5 0.05
+.ac dec 10 1 1meg
+.tran 20n 2u
+.end

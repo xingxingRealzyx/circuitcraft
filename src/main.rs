@@ -1,7 +1,8 @@
+use circuitcraft::study;
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage: circuitcraft solve <file.cir|->\nReads a SPICE subset, writes a circuitcraft.result/1 JSON report to stdout.";
+const USAGE: &str = "Usage: circuitcraft <solve|check> <file.cir|->\n       circuitcraft <study|check-study> <request.json|->\nWrites a result or validation JSON report to stdout.";
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -14,7 +15,11 @@ fn run() -> Result<(), String> {
             println!("{USAGE}");
             return Ok(());
         }
-        [cmd, path] if cmd == "solve" => path,
+        [cmd, path]
+            if cmd == "solve" || cmd == "check" || cmd == "study" || cmd == "check-study" =>
+        {
+            path
+        }
         _ => return Err(USAGE.into()),
     };
     let input: Box<dyn Read> = if path == "-" {
@@ -22,14 +27,28 @@ fn run() -> Result<(), String> {
     } else {
         Box::new(std::fs::File::open(path).map_err(|e| format!("{path:?}: {e}"))?)
     };
-    let mut netlist = String::new();
+    let limit = if args[0] == "study" || args[0] == "check-study" {
+        study::MAX_REQUEST_BYTES
+    } else {
+        circuitcraft::MAX_INPUT_BYTES
+    };
+    let mut request = String::new();
     input
-        .take(circuitcraft::MAX_INPUT_BYTES as u64 + 1)
-        .read_to_string(&mut netlist)
-        .map_err(|e| format!("reading netlist: {e}"))?;
-    let result = circuitcraft::solve(&netlist)?;
+        .take(limit as u64 + 1)
+        .read_to_string(&mut request)
+        .map_err(|e| format!("reading input: {e}"))?;
+
     let mut out = io::BufWriter::new(io::stdout().lock());
-    serde_json::to_writer(&mut out, &result).map_err(|e| e.to_string())?;
+    if args[0] == "check-study" {
+        serde_json::to_writer(&mut out, &study::check(&request)?)
+    } else if args[0] == "study" {
+        serde_json::to_writer(&mut out, &study::solve(&request)?)
+    } else if args[0] == "check" {
+        serde_json::to_writer(&mut out, &circuitcraft::check(&request)?)
+    } else {
+        serde_json::to_writer(&mut out, &circuitcraft::solve(&request)?)
+    }
+    .map_err(|e| e.to_string())?;
     writeln!(out)
         .and_then(|()| out.flush())
         .map_err(|e| e.to_string())

@@ -1,0 +1,13 @@
+Supply-limited one-pole op amp, closed-loop gain of two
+VH hi 0 3.3
+VL lo 0 -3.3
+VIN input 0 DC 0.25 AC 1 PWL(0 0.25 1u 0.5)
+A1 out input fb hi lo demo
+.model demo OPAMP(AOL=100k GBW=1meg ROUT=0)
+R1 out fb 10k
+R2 fb 0 10k
+.op
+.dc VIN -2 2 0.05
+.ac dec 10 1 10meg
+.tran 20n 6u
+.end

@@ -1,0 +1,142 @@
+//! Tangent models shared by Newton stamping, AC and reported terminal currents.
+use super::{C, Diode, Element, Kind, Matrix, VT};
+use crate::circuit::{Bipolar, Mos};
+
+#[derive(Clone, Copy)]
+struct Drop(usize, usize);
+impl Drop {
+    fn v(self, x: &[C]) -> C {
+        x[self.0] - x[self.1]
+    }
+    fn stamp(self, a: &mut Matrix, row: usize, g: f64) {
+        a.add(row, self.0, g);
+        a.add(row, self.1, -g);
+    }
+}
+
+// A current flowing between two terminals, controlled by two voltage drops.
+// Derivatives are with respect to physical voltages (polarity already folded in).
+pub(super) struct Flow {
+    port: Drop,
+    value: f64,
+    terms: [(Drop, f64); 2],
+}
+
+impl Flow {
+    pub(super) fn differential(&self, x: &[C]) -> C {
+        self.terms.iter().map(|&(d, g)| d.v(x) * g).sum()
+    }
+    pub(super) fn current(&self) -> f64 {
+        self.value
+    }
+    pub(super) fn stamp(&self, a: &mut Matrix, guess: &[C], ac: bool) {
+        for (d, g) in self.terms {
+            d.stamp(a, self.port.0, g);
+            d.stamp(a, self.port.1, -g);
+        }
+        if !ac {
+            let offset = self.value - self.differential(guess).re;
+            a.rhs(self.port.0, -offset);
+            a.rhs(self.port.1, offset);
+        }
+    }
+    pub(super) fn consistent(&self, new: &Flow, x: &[C], next: &[C]) -> bool {
+        let delta: f64 = self
+            .terms
+            .iter()
+            .map(|&(d, g)| g * (d.v(next) - d.v(x)).re)
+            .sum();
+        (new.value - self.value - delta).abs() <= 1e-12 + 1e-8 * new.value.abs()
+    }
+}
+
+impl Mos {
+    fn drain(self, d: usize, g: usize, s: usize, x: &[C]) -> Flow {
+        // Always evaluate the forward channel. Swapping D/S also swaps
+        // the controlling node in the gate derivative in reverse operation.
+        let reverse = self.sign * Drop(d, s).v(x).re < 0.;
+        let (drain, source, dir) = if reverse { (s, d, -1.) } else { (d, s, 1.) };
+        let gs = Drop(g, source);
+        let ds = Drop(drain, source);
+        let ov = self.sign * gs.v(x).re - self.threshold;
+        let v = self.sign * ds.v(x).re;
+        let a = v.min(ov.max(0.));
+        let channel = self.beta * a * (ov - 0.5 * a);
+        let modulation = 1. + self.lambda * v;
+        let gm = self.beta * a * modulation;
+        let gds = self.beta * (ov - a).max(0.) * modulation + self.lambda * channel;
+        Flow {
+            port: Drop(d, s),
+            value: dir * self.sign * channel * modulation,
+            terms: [(gs, dir * gm), (ds, dir * gds)],
+        }
+    }
+}
+
+impl Bipolar {
+    fn flows(self, c: usize, b: usize, e: usize, x: &[C]) -> Result<(Flow, Flow), String> {
+        let be = Drop(b, e);
+        let bc = Drop(b, c);
+        let (f, gf) = self.forward.current_and_slope(self.sign * be.v(x).re)?;
+        let (r, gr) = self.reverse.current_and_slope(self.sign * bc.v(x).re)?;
+        let collector = Flow {
+            port: Drop(c, e),
+            value: self.sign * (f - r - r / self.br),
+            terms: [(be, gf), (bc, -gr - gr / self.br)],
+        };
+        let base = Flow {
+            port: be,
+            value: self.sign * (f / self.bf + r / self.br),
+            terms: [(be, gf / self.bf), (bc, gr / self.br)],
+        };
+        Ok((collector, base))
+    }
+}
+
+impl Element {
+    pub(super) fn flows(&self, x: &[C]) -> Result<(Flow, Option<Flow>), String> {
+        let (p, n) = (self.p, self.n);
+        Ok(match self.kind {
+            Kind::D(d) => {
+                let port = Drop(p, n);
+                let (value, g) = d.current_and_slope(port.v(x).re)?;
+                (
+                    Flow {
+                        port,
+                        value,
+                        terms: [(port, g), (port, 0.)],
+                    },
+                    None,
+                )
+            }
+            Kind::M { gate, model } => (model.drain(p, gate, n, x), None),
+            Kind::Q { base, model } => {
+                let (c, b) = model.flows(p, base, n, x)?;
+                (c, Some(b))
+            }
+            _ => unreachable!(),
+        })
+    }
+
+    pub(super) fn damping(&self, x: &[C], next: &[C]) -> f64 {
+        let limit = |j: Diode, d: Drop, sign: f64| {
+            let old = sign * d.v(x).re;
+            let new = sign * d.v(next).re;
+            let upper = old.max(0.) + 4. * j.n * VT;
+            if new > upper {
+                (upper - old) / (new - old)
+            } else {
+                1.
+            }
+        };
+        match self.kind {
+            Kind::D(d) => limit(d, Drop(self.p, self.n), 1.),
+            Kind::Q { base, model: m } => limit(m.forward, Drop(base, self.n), m.sign).min(limit(
+                m.reverse,
+                Drop(base, self.p),
+                m.sign,
+            )),
+            _ => 1.,
+        }
+    }
+}

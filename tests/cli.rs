@@ -79,3 +79,40 @@ fn unsupported_directive_cannot_be_silently_ignored() {
 fn floating_nodes_produce_no_partial_report() {
     assert_rejected(b"floating pair\nV1 in 0 3.3\nR1 x y 1k\n.op\n.end\n");
 }
+
+#[test]
+fn preflight_has_no_waveforms_and_rejects_unresolved_models() {
+    let check = |path: &str| {
+        Command::new(env!("CARGO_BIN_EXE_circuitcraft"))
+            .args(["check", path])
+            .output()
+            .unwrap()
+    };
+    let path = "examples/feedback.cir";
+    let checked = check(path);
+    assert!(checked.status.success());
+    let preview: Value = serde_json::from_slice(&checked.stdout).unwrap();
+    assert_eq!(preview["format"], "circuitcraft.check/1");
+    assert_eq!(preview["samples"], 373);
+    assert!(preview.get("analyses").is_none());
+    assert_eq!(
+        preview["input_sha256"],
+        report(solve(path, b""))["input_sha256"]
+    );
+    let mut child = Command::new(env!("CARGO_BIN_EXE_circuitcraft"))
+        .args(["check", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"bad\nQ1 c b 0 unknown\n.op\n.end")
+        .unwrap();
+    let bad = child.wait_with_output().unwrap();
+    assert!(!bad.status.success() && bad.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("unknown model"));
+}

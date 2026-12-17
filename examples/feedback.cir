@@ -1,0 +1,15 @@
+Closed-loop gain of two, single dominant pole subcircuit
+.subckt gaincell in ref out
+E1 drive 0 in ref 100k
+Rp drive pole 1k
+Cp pole 0 15.9154943091895u
+E2 out 0 pole 0 1
+.ends gaincell
+VIN input 0 DC 0.25 AC 1 PWL(0 0.25 1u 0.5)
+X1 input fb out gaincell
+R1 out fb 10k
+R2 fb 0 10k
+.op
+.ac dec 10 1 10meg
+.tran 20n 6u
+.end

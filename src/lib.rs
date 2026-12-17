@@ -1,16 +1,18 @@
-//! Independent circuit solver. The only input is a UTF-8 SPICE subset.
+//! Independent circuit solver. UTF-8 SPICE subset with optional study settings.
 //! No file lookup, external tools or project-specific component knowledge.
 mod axis;
 mod circuit;
 mod matrix;
 mod parser;
 mod solver;
+pub mod study;
+mod subckt;
 
 use circuit::{Analysis, Circuit, Kind};
 use num_complex::Complex64 as C;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use solver::{Mode, Solver};
+use solver::{Mode, Solver, StepControl};
 use std::collections::BTreeMap;
 
 pub const MAX_INPUT_BYTES: usize = 2 * 1024 * 1024;
@@ -83,6 +85,7 @@ struct Run<'a> {
     solver: Solver<'a>,
     op: Option<Vec<C>>,
     remaining: usize,
+    control: &'a mut StepControl,
 }
 
 impl Run<'_> {
@@ -189,11 +192,12 @@ impl Run<'_> {
                     self.solver.currents(Mode::Bias, &last)?,
                     real,
                 );
+                self.control.restart();
                 for pair in time_s.windows(2) {
                     let (t0, t) = (pair[0], pair[1]);
                     let (next, currents) = self
                         .solver
-                        .advance(t0, t, &last)
+                        .advance(t0, t, &last, self.control)
                         .map_err(|s| format!("t={t} s: {s}"))?;
                     data.push(circuit, &next, currents, real);
                     last = next;
@@ -204,17 +208,77 @@ impl Run<'_> {
     }
 }
 
-/// Run all directives or return a diagnostic. Failed runs never return partial data.
-pub fn solve(netlist: &str) -> Result<Report, String> {
+fn parse_deck(netlist: &str) -> Result<Circuit, String> {
     if netlist.len() > MAX_INPUT_BYTES {
         return Err("netlist exceeds 2 MiB".into());
     }
-    let c = parser::parse(netlist)?;
-    let solver = Solver::new(&c)?;
+    parser::parse(&subckt::expand(netlist)?)
+}
+
+#[derive(Debug, Serialize)]
+pub struct Check {
+    pub format: &'static str,
+    pub input_sha256: String,
+    pub nodes: usize,
+    pub elements: usize,
+    pub samples: usize,
+}
+
+/// Validate syntax, hierarchy and resource limits without solving a bias point.
+pub fn check(netlist: &str) -> Result<Check, String> {
+    let c = parse_deck(netlist)?;
+    let samples = check_circuit(&c)?;
+    Ok(Check {
+        format: "circuitcraft.check/1",
+        input_sha256: format!("{:x}", Sha256::digest(netlist.as_bytes())),
+        nodes: c.nodes.len(),
+        elements: c.elements.len(),
+        samples,
+    })
+}
+
+fn check_circuit(c: &Circuit) -> Result<usize, String> {
+    Solver::new(c)?;
+    let mut samples = 0;
+    for analysis in &c.analyses {
+        samples += match *analysis {
+            Analysis::Op => 1,
+            Analysis::Dc {
+                start, stop, step, ..
+            } => axis::sweep(start, stop, step)?.len(),
+            Analysis::Ac {
+                scale,
+                count,
+                start,
+                stop,
+            } => axis::frequencies(scale, count, start, stop)?.len(),
+            Analysis::Tran { step, stop } => axis::times(c, step, stop)?.len(),
+        };
+        if samples > budget(c) {
+            return Err("report exceeds sample budget".into());
+        }
+    }
+    Ok(samples)
+}
+
+fn budget(c: &Circuit) -> usize {
+    axis::MAX_POINTS.min(2_000_000 / (c.nodes.len() + c.elements.len()))
+}
+
+/// Run all directives or return a diagnostic. Failed runs never return partial data.
+pub fn solve(netlist: &str) -> Result<Report, String> {
+    let c = parse_deck(netlist)?;
+    let analyses = analyze(&c, &mut StepControl::new())?;
+    Ok(report(&c, netlist, analyses))
+}
+
+fn analyze(c: &Circuit, control: &mut StepControl) -> Result<Vec<AnalysisResult>, String> {
+    let solver = Solver::new(c)?;
     let mut run = Run {
         solver,
         op: None,
-        remaining: axis::MAX_POINTS.min(2_000_000 / (c.nodes.len() + c.elements.len())),
+        control,
+        remaining: budget(c),
     };
     let mut analyses = Vec::new();
     for (i, analysis) in c.analyses.iter().enumerate() {
@@ -223,12 +287,16 @@ pub fn solve(netlist: &str) -> Result<Report, String> {
                 .map_err(|s| format!("analysis {}: {s}", i + 1))?,
         );
     }
-    Ok(Report {
+    Ok(analyses)
+}
+
+fn report(c: &Circuit, netlist: &str, analyses: Vec<AnalysisResult>) -> Report {
+    Report {
         format: "circuitcraft.result/1",
         version: env!("CARGO_PKG_VERSION"),
-        title: c.title,
+        title: c.title.clone(),
         input_sha256: format!("{:x}", Sha256::digest(netlist.as_bytes())),
         temperature_c: solver::TEMP_C,
         analyses,
-    })
+    }
 }

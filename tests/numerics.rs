@@ -122,7 +122,7 @@ fn transient_rl_tracks_current_and_inserts_source_breakpoints() {
 }
 
 #[test]
-fn rc_sharper_step_reduces_time_discretization_error() {
+fn rc_step_is_accurate_even_with_sparse_output() {
     fn error(step: &str) -> f64 {
         let circuit = format!(
             "RC step\nV1 x 0 DC 0 PWL(0 1 1m 1)\nR1 x y 1k\nC1 y 0 1u\n.tran {step} 1m\n.end"
@@ -133,7 +133,13 @@ fn rc_sharper_step_reduces_time_discretization_error() {
         };
         (data.voltages_v["y"].last().unwrap() - (1. - (-1.0_f64).exp())).abs()
     }
-    assert!(error("10u") * 3.5 < error("20u"));
+    // Output spacing no longer dictates the internal step. Test the exact
+    // endpoint even with a single output interval, then check convergence
+    // when the output spacing itself constrains the integrator.
+    for step in ["1m", "20u", "10u"] {
+        assert!(error(step) < 1e-7);
+    }
+    assert!(error("0.5u") * 3.5 < error("1u"));
 }
 
 #[test]
@@ -178,4 +184,65 @@ fn substep_ramp_current_integrates_the_correct_charge() {
     let exact = 1.0 + (-1e-4_f64).exp_m1() / 1e-4;
     close(data.voltages_v["y"][1], exact, 1e-10);
     close(data.currents_a["I1"][1], 1e-3, 1e-14);
+}
+
+#[test]
+fn sparse_rc_preserves_breakpoints_kcl_and_ramp_response() {
+    let r = solve("RC\nVDD vcc 0 PWL(0 0 100u 3.3)\nR7 RESET vcc 10k\nC25 RESET 0 1u\n.tran 50m 50m\n.tran 10u 50m\n.end").unwrap();
+    for (run, n) in r.analyses.iter().zip([3, 5001]) {
+        let Tran { time_s, data } = run else { panic!() };
+        assert_eq!(time_s.len(), n);
+        assert!(time_s.iter().any(|t| (t - 1e-4).abs() < 1e-16));
+        let v = &data.voltages_v["RESET"];
+        assert!(v.windows(2).all(|w| w[0] <= w[1]));
+        for (i, &t) in time_s.iter().enumerate() {
+            let u = t.min(1e-4);
+            let expected = 3.3e4 * (u + 0.01 * (-(t - u) / 0.01).exp() * (-u / 0.01).exp_m1());
+            close(v[i], expected, 1e-6);
+            close(
+                data.currents_a["R7"][i] + data.currents_a["C25"][i],
+                0.,
+                1e-12,
+            );
+        }
+    }
+}
+
+#[test]
+fn sparse_rl_pulse_resolves_charge_and_decay() {
+    let r = solve(
+        "RL pulse\nV1 x 0 PWL(0 0 10u 1 500u 1 510u 0)\nR1 x y 10\nL1 y 0 1m\n.tran 1m 1m\n.end",
+    )
+    .unwrap();
+    let Tran { time_s, data } = &r.analyses[0] else {
+        panic!()
+    };
+    assert_eq!(time_s.len(), 5);
+    let ramp = |t: f64| {
+        let t = t.max(0.);
+        let tau = 1e-4;
+        let rise = t.min(1e-5);
+        (rise + tau * (-(t - rise) / tau).exp() * (-rise / tau).exp_m1()) / 1e-5
+    };
+    for (i, &t) in time_s.iter().enumerate() {
+        close(
+            data.currents_a["L1"][i],
+            (ramp(t) - ramp(t - 5e-4)) / 10.,
+            1e-7,
+        );
+        close(data.currents_a["R1"][i], data.currents_a["L1"][i], 1e-12);
+    }
+}
+
+#[test]
+fn sparse_lc_keeps_physical_overshoot() {
+    // Unit step into an ideal series LC. At half a period Vc reaches twice Vin.
+    let r = solve("LC\nVs x 0 DC 0 PWL(0 1 1 1)\nL1 x y 1m\nC1 y 0 1m\n.tran 3.141592653589793m 6.283185307179586m\n.end").unwrap();
+    let Tran { time_s, data } = &r.analyses[0] else {
+        panic!()
+    };
+    assert_eq!(time_s.len(), 3);
+    close(data.voltages_v["y"][1], 2., 1e-6);
+    close(data.voltages_v["y"][2], 0., 1e-6);
+    close(data.currents_a["L1"][2], 0., 1e-6);
 }

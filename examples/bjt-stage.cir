@@ -1,0 +1,12 @@
+Common-emitter stage with base resistance and emitter degeneration
+VD supply 0 5
+VIN input 0 0.8 AC 1
+RB input base 4.7k
+RC supply out 2.2k
+RE emitter 0 330
+Q1 out base emitter transistor
+.model transistor NPN(IS=1e-15 BF=150 BR=2 NF=1 NR=1)
+.op
+.dc VIN 0 1.8 0.02
+.ac dec 10 1 1meg
+.end
