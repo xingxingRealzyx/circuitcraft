@@ -2,6 +2,18 @@
 
 独立的 Rust 电路求解库与命令行工具。0.3.0 面向小型电路，读取一组明确支持的 SPICE 语法，返回每个节点的电压和每个元件的支路电流。求解在本地完成。运行时无需 ngspice、PCBCraft 或 EMCraft。
 
+## 当前进展与后续计划
+
+**0.3.0 · 内测**（2026-12-18）。按[套件规划](https://github.com/xingxingRealzyx/pcbcraft-site#套件进展与发布计划)估计，面向正式版的功能完成度约 **55%**。可直接使用 Rust 库和 CLI，也可从 [PCBCraft 原理图](https://github.com/xingxingRealzyx/pcbcraft/blob/main/docs/circuit-simulation.md)运行，尚无独立图形工作台。
+
+已支持工作点、直流扫描、交流扫频、瞬态分析、[层级子电路](docs/subcircuits.md)和基础有源模型。正值 RLC 可做[单参数扫描、容差角点及带种子的蒙特卡洛](docs/study.md)。[ngspice 47 对照记录](tests/ngspice-47.json)中 8 个样例的 21 项检查均通过，覆盖 6,270 个采样点。
+
+当前使用稠密矩阵，含地在内最多 256 个未知量。公共库 R6 暂无已审核的厂商 SPICE 模型。[Orion 复位示例](examples/orion-reset.cir)可核对理想 RC 波形，芯片启动和整板电源行为仍需对应器件模型及实测验证。
+
+- **P2 验证真实器件。** 优先用获准使用的器件模型验证子电路解析、引脚映射和波形，逐项扩展厂商 SPICE 语法，补充 MOS、BJT 动态寄生参数。
+- **P3 扩大求解规模。** 引入稀疏矩阵求解，扩展噪声分析、有源器件参数研究、温漂与相关容差，评估独立图形工作台。
+- **P4 验证分发流程。** 检查独立 CLI 与 PCBCraft 随附求解器的版本兼容性、跨平台安装和升级回退。
+
 ## 快速运行
 
 使用 Rust 1.88 或更高版本，首次构建需要下载 Cargo.lock 锁定的依赖。
