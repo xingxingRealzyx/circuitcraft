@@ -1,0 +1,8 @@
+NMOS flicker noise with default NLEV=2
+VD supply 0 5
+VIN gate 0 DC 2 AC 1
+RL supply out 10k
+M1 out gate 0 0 demo W=10u L=2u
+.model demo NMOS(LEVEL=1 VTO=1 KP=100u TOX=10n KF=6e-27 AF=1.2)
+.noise V(out) VIN dec 20 1 100k
+.end

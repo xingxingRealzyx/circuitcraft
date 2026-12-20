@@ -1,0 +1,7 @@
+Loaded divider with a low-pass pole
+VIN in 0 DC 0 AC 1
+R1 in out 2k
+R2 out 0 1k
+C1 out 0 10n
+.noise V(out) VIN dec 20 10 1meg
+.end

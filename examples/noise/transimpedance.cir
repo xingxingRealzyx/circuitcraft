@@ -1,0 +1,7 @@
+Transimpedance stage with ideal voltage gain
+IIN 0 sense DC 0 AC 1
+E1 out 0 0 sense 100k
+RF out sense 100k
+CF out sense 100p
+.noise V(out) IIN lin 41 20 20020
+.end

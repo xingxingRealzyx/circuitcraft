@@ -1,0 +1,11 @@
+Gate overlap in a common-source stage, illustrative LEVEL 1 only
+VD supply 0 3.3
+VG drive 0 DC 1.4 AC 1 PWL(0 1.4 1n 1.6 4n 1.6 5n 1.4 8n 1.4)
+RG drive gate 10k
+RL supply out 10k
+M1 out gate 0 0 nf W=10u L=2u
+.model nf NMOS(LEVEL=1 VTO=1 KP=100u CGSO=2n CGDO=1n CGBO=0.5n)
+.op
+.ac dec 10 1meg 10g
+.tran 20p 8n
+.end

@@ -1,17 +1,23 @@
 # CircuitCraft
 
-独立的 Rust 电路求解库与命令行工具。0.3.0 面向小型电路，读取一组明确支持的 SPICE 语法，返回每个节点的电压和每个元件的支路电流。求解在本地完成。运行时无需 ngspice、PCBCraft 或 EMCraft。
+独立的 Rust 电路求解库与命令行工具。0.6.0 支持一组明确的 SPICE 语法，可计算节点电压、支路电流、输出噪声及输入等效噪声。求解在本地完成。运行时无需 ngspice、PCBCraft 或 EMCraft。
 
 ## 当前进展与后续计划
 
-**0.3.0 · 内测**（2026-12-18）。按[套件规划](https://github.com/xingxingRealzyx/pcbcraft-site#套件进展与发布计划)估计，面向正式版的功能完成度约 **55%**。可直接使用 Rust 库和 CLI，也可从 [PCBCraft 原理图](https://github.com/xingxingRealzyx/pcbcraft/blob/main/docs/circuit-simulation.md)运行，尚无独立图形工作台。
+**0.6.0 · 本地开发版**。按[套件规划](https://github.com/xingxingRealzyx/pcbcraft-site#套件进展与发布计划)估计，面向正式版的功能完成度约 **55%**。可直接使用 Rust 库和 CLI，也可从 [PCBCraft 原理图](https://github.com/xingxingRealzyx/pcbcraft/blob/main/docs/circuit-simulation.md)运行，尚无独立图形工作台。
 
-已支持工作点、直流扫描、交流扫频、瞬态分析、[层级子电路](docs/subcircuits.md)和基础有源模型。正值 RLC 可做[单参数扫描、容差角点及带种子的蒙特卡洛](docs/study.md)。[ngspice 47 对照记录](tests/ngspice-47.json)中 8 个样例的 21 项检查均通过，覆盖 6,270 个采样点。
+已支持工作点、直流扫描、交流扫频、瞬态分析、[层级子电路](docs/subcircuits.md)和基础有源模型。正值 RLC 可做[单参数扫描、容差角点及带种子的蒙特卡洛](docs/study.md)。在 ngspice 47 对照中，[自动选择](tests/ngspice-47.json)和[强制稀疏](tests/ngspice-47-sparse.json)分别通过 12 个样例的 33 项检查，每组覆盖 9,042 个采样点。
 
-当前使用稠密矩阵，含地在内最多 256 个未知量。公共库 R6 暂无已审核的厂商 SPICE 模型。[Orion 复位示例](examples/orion-reset.cir)可核对理想 RC 波形，芯片启动和整板电源行为仍需对应器件模型及实测验证。
+本版新增[噪声分析](docs/noise.md)。用 [20 Hz 至 22.05 kHz 前置放大器](examples/audio/preamp.cir)可查看输出频谱、输入等效频谱、带内有效值和各器件的贡献。两套后端分别通过[8 个噪声网表对照](docs/noise-reference.md)，每套覆盖 748 个频点和 26 项独立噪声源积分。
 
-- **P2 验证真实器件。** 优先用获准使用的器件模型验证子电路解析、引脚映射和波形，逐项扩展厂商 SPICE 语法，补充 MOS、BJT 动态寄生参数。
-- **P3 扩大求解规模。** 引入稀疏矩阵求解，扩展噪声分析、有源器件参数研究、温漂与相关容差，评估独立图形工作台。
+自 0.4.0 起支持[半导体电荷与开关瞬态](docs/charge.md)，包括 MOS 沟道电荷、交叠电容和漏结电容、二极管反向恢复以及双极型晶体管的电荷存储。已有网表省略新增参数时继续使用原模型。
+
+自 0.5.0 起支持[复数稀疏求解](docs/matrix.md)。默认在 256 个未知量以内沿用稠密求解，257 至 8,192 个自动使用稀疏 LU。可运行[256 级 RC 梯形网络](examples/sparse/rc-ladder.cir)验证切换。[规模与精度基准](docs/sparse-benchmark.md)含 8,192 个未知量的分压链和 90 × 90 电阻网格。
+
+[Orion 复位示例](examples/orion-reset.cir)可核对理想 RC 波形，芯片启动和整板电源行为仍需对应器件模型及实测验证。
+
+- **P2 验证真实器件。** 优先用获准使用的器件模型验证子电路解析、引脚映射和波形，逐项扩展厂商 SPICE 语法。下一步需要验证 MOS 体二极管、弱反型和 BJT 高注入工况。
+- **P3 扩大求解规模。** 继续优化高连接度网络的稀疏填充，扩展噪声参数研究、有源器件参数研究、温漂与相关容差，评估独立图形工作台。
 - **P4 验证分发流程。** 检查独立 CLI 与 PCBCraft 随附求解器的版本兼容性、跨平台安装和升级回退。
 
 ## 快速运行
@@ -21,6 +27,11 @@
 ```sh
 cargo build --release --locked
 target/release/circuitcraft check examples/mos-stage.cir
+target/release/circuitcraft solve examples/audio/preamp.cir > target/preamp.json
+target/release/circuitcraft check examples/sparse/rc-ladder.cir
+target/release/circuitcraft solve examples/sparse/rc-ladder.cir > target/ladder.json
+target/release/circuitcraft solve examples/cmos-charge.cir > target/cmos-charge.json
+target/release/circuitcraft solve examples/bjt-switch.cir > target/bjt-switch.json
 target/release/circuitcraft solve examples/orion-reset.cir > target/reset.json
 target/release/circuitcraft solve - < examples/diode.cir > target/diode.json
 ```
@@ -36,9 +47,9 @@ R2 out 0 10k
 .end
 ```
 
-`circuitcraft check <文件或 ->` 与 Rust 函数 `circuitcraft::check` 检查网表、层级、采样和矩阵规模，返回 `circuitcraft.check/1`，包含原文 SHA-256、展开后节点与元件数量、预计采样点总数。实际求解时才可诊断奇异矩阵、非线性收敛和瞬态积分问题。
+`circuitcraft check <文件或 ->` 与 Rust 函数 `circuitcraft::check` 检查网表、层级、采样和矩阵规模，返回 `circuitcraft.check/1`，包含原文 SHA-256、展开后节点与元件数量、预计采样点总数、矩阵未知量数和选定的后端。实际求解时才可诊断奇异矩阵、非线性收敛和瞬态积分问题。
 
-Rust 求解入口为 `circuitcraft::solve(&str) -> Result<Report, String>`。库和 CLI 使用同一条求解路径。
+Rust 求解入口为 `circuitcraft::solve(&str) -> Result<Report, String>`。库和 CLI 使用同一条求解路径。需要固定后端时，使用 [`--matrix` 或 `solve_with_backend`](docs/matrix.md)。
 
 ## 参数研究
 
@@ -67,36 +78,41 @@ target/release/circuitcraft study examples/divider-study.json > target/divider.j
 | `.op` | 直流工作点，电感短路，电容开路 |
 | `.dc V1 0 3.3 0.1` | 对一只独立源做等步长直流扫描，可反向 |
 | `.ac lin 51 1 100`、`.ac dec 10 1 1k` | 线性扫频的总点数或每十倍频程的点数。含非线性器件时先计算直流偏置，再线性化 |
+| `.noise V(out) VIN dec 40 20 22050` | [噪声分析](docs/noise.md)，支持差分电压输出与独立电压源或电流源输入，包含频带终点 |
 | `.tran 10u 50m` | 输出间隔和终止时间，单位为秒。从直流工作点开始，额外保留激励折点和终点 |
 
-省略 DC 时取 PWL 首值，无 PWL 则取零。未设置交流幅度的源在小信号分析中置零。扫描独立运行，不修改其他分析的输入。只接受明确支持的器件与模型参数。行为表达式、参数传递、任意厂商语法、外部文件和控制脚本暂不可用。遇到不支持的器件或指令会返回错误。
+省略 DC 时取 PWL 首值，无 PWL 则取零。未设置交流幅度的源在 `.ac` 中置零。`.noise` 独立计算所选源的单位传递函数。扫描独立运行，不修改其他分析的输入。只接受明确支持的器件与模型参数。行为表达式、参数传递、任意厂商语法、外部文件和控制脚本暂不可用。遇到不支持的器件或指令会返回错误。
 
 ## 有源模型
 
 这些基础模型采用 SI 单位，例子里的参数只用于验证算法。模型类型与引脚数量必须匹配。给出参数时写在括号内，不接受重复字段。
 
-- [共源放大器](examples/mos-stage.cir)与 [CMOS 反相器](examples/cmos.cir)使用 `.model ch NMOS(LEVEL=1 VTO=1 KP=1m LAMBDA=0.02)` 的静态平方律子集。只支持 LEVEL=1。VTO 默认为 0 V，增强型 PMOS 使用负阈值。KP 默认 20 µA/V²，LAMBDA 默认 0，W 和 L 各默认 1，计算只取 W/L。处理截止、线性、饱和和反向沟道。没有衬底效应、体二极管、亚阈值或寄生电容。若起始全截止导致初次矩阵奇异，仅用临时沟道电导求初猜，最终解必须满足原电路。
-- [NPN](examples/bjt-stage.cir) 和 [PNP](examples/pnp-stage.cir) 使用双结 Ebers–Moll 模型。默认 `.model tr NPN(IS=1e-16 BF=100 BR=1 NF=1 NR=1)`。包含正向和反向输运以及基极电流。未计 Early 效应、存储时间、击穿和结电容。
+- [共源放大器](examples/mos-stage.cir)与 [CMOS 反相器](examples/cmos.cir)使用 `.model ch NMOS(LEVEL=1 VTO=1 KP=1m LAMBDA=0.02)` 的静态平方律子集。只支持 LEVEL=1。VTO 默认为 0 V，增强型 PMOS 使用负阈值。KP 默认 20 µA/V²，LAMBDA 默认 0，省略 TOX 和交叠电容时 W 和 L 各默认 1，沟道电流只取决于其比值。处理截止、线性、饱和和反向沟道。未计衬底效应、体二极管导通与亚阈值电流。若起始全截止导致初次矩阵奇异，仅用临时沟道电导求初猜，最终解必须满足原电路。
+- [MOS 栅极交叠电容](examples/mos-overlap.cir)支持 NMOS 和 PMOS 的 `CGSO`、`CGDO`、`CGBO`。单位为 F/m，取非负值，默认 0。任一项非零时，实例须显式给出正值 W 和 L，单位为米。衬底与源极相接，未引入侧向扩散，因此栅源间总交叠电容为 `CGSO × W + CGBO × L`，栅漏间为 `CGDO × W`。电容固定在物理端口上，沟道反向时接线不变。
+- [CMOS 翻转](examples/cmos-charge.cir)使用显式 `TOX`、`W` 和 `L` 计算准静态长沟道反型电荷，采用 Ward–Dutton 线性分配。[漏结电容](examples/mos-junction.cir)使用 `CBD` 或 `CJ × AD`，支持 `PB`、`MJ` 和 `FC`。完整参数、极性与适用范围见[动态模型](docs/charge.md)。
+- [二极管反向恢复](examples/diode-recovery.cir)支持 `CJO`、`VJ`、`M`、`FC` 和 `TT`，正向储存的电荷会影响反向电流。
+- [NPN](examples/bjt-stage.cir) 和 [PNP](examples/pnp-stage.cir) 使用双结 Ebers–Moll 模型。默认 `.model tr NPN(IS=1e-16 BF=100 BR=1 NF=1 NR=1)`。包含正向和反向输运以及基极电流。[开关样例](examples/bjt-switch.cir)演示两个结的耗尽电容以及正反向渡越时间 `TF`、`TR`。未计 Early 效应、击穿与高注入。
 - [单极点运放](examples/opamp.cir)使用本工具扩展 `.model op OPAMP(AOL=100k GBW=1meg ROUT=10)`，示例字段值也是默认参数。内部极点为 GBW/AOL Hz。开环极点电压按电源轨限幅，串联 ROUT Ω 后接到输出。限幅区小信号跟随对应电源。输入端和供电检测端无负载，未模拟电源消耗、压摆率、共模限制和真实过载恢复。不要据此估算功耗。跨工具对照可用[受控源和 RC 等效电路](examples/feedback.cir)复核未限幅、零输出电阻的情形。
-- `.ac` 使用实际直流偏置处的导数。静态半导体模型自身没有频率滚降，高频响应需额外可靠的动态模型或外接寄生网络。
+- `.ac` 使用实际直流偏置处的导数。直流分析中电荷支路电流为零。瞬态对端口电荷积分。每个启用的内部电荷支路占一个矩阵未知量。第一端电流包含相应位移电流，内部支路不单列。外接寄生网络时应核对是否重复计入。
 
 ## 输出约定
 
 成功时标准输出是一个 UTF-8 JSON 对象。失败时进程返回非零状态，标准错误输出含 `error` 的 JSON 对象，分析失败不会返回部分波形。
 
 - `format` 固定为 `circuitcraft.result/1`。同时记录 `version`、`title`、`temperature_c` 和原始输入字节的 `input_sha256`。
-- `analyses` 按指令顺序保存。每项有 `kind`、`voltages_v` 和 `currents_a`，后二者按节点名与元件名索引采样数组。省略恒为零的地电压。正电流流入第一端，即 M 的漏极、Q 的集电极、A 的输出端，双端器件从第一端流向第二端。内部支路用层级名标识。
+- `matrix.unknowns` 包含地、节点电压、额外支路电流和器件内部状态。`matrix.backend` 记录实际使用的 `dense` 或 `sparse`。
+- `analyses` 按指令顺序保存。每项有 `kind`。`noise` 返回[频谱、积分和贡献列表](docs/noise.md#网表与输出)。其余分析用 `voltages_v` 和 `currents_a` 按节点名与元件名索引采样数组。省略恒为零的地电压。正电流流入第一端，即 M 的漏极、Q 的集电极、A 的输出端，双端器件从第一端流向第二端。内部支路用层级名标识。
 - `op` 只含一个样本。`dc` 用 `source`、`unit` 和 `values` 描述横轴。`tran` 横轴为 `time_s`。`ac` 横轴为 `frequency_hz`，每个电压和电流样本为 `[实部, 虚部]`。
 
 ## 数值方法与边界
 
-使用改进节点分析法，保留理想电压源、电容和电感的支路电流。线性系统采用稠密复数矩阵、行缩放与部分选主元，回代后检查残差。非线性器件使用牛顿迭代和结电压步进限制，检查增量与支路电流残差。奇异、数值溢出或 100 步内未收敛会返回诊断。
+使用改进节点分析法，保留理想电压源、电容和电感的支路电流。每项分析先检查回流路径。两套复数求解器均使用行缩放、部分选主元和原方程残差检查。稀疏 LU 另按活动列的非零元数调整消元顺序，矩阵系数完全相同时复用分解。非线性器件使用牛顿迭代和结电压步进限制，检查增量与支路电流残差。奇异、数值溢出或 100 步内未收敛会返回诊断。
 
-瞬态采用两阶段 TR-BDF2。输出间隔规定报告的采样时间，内部可以自适应缩短积分步长。每次试算比较一个整步和两个半步得到的电容电压、电感电流和运放内部极点电压。差值超过绝对容差（电压 1e-10 V，电流 1e-13 A）与相对容差（1e-9）之和时，从上次接受的状态缩步重算。通过后采用两个半步的结果。含电感和电容时，在起点和 PWL 折点按最小电感、电容估计初始时间尺度，降低大步长掩盖快速振荡的风险。非平坦的 PWL 斜坡至少划分八个积分区间。直流初值与零时刻激励不同时，起步使用后向欧拉。
+瞬态采用两阶段 TR-BDF2。输出间隔规定报告的采样时间，内部可以自适应缩短积分步长。每次试算比较一个整步和两个半步得到的电容电压、电感电流和运放内部极点电压。差值超过绝对容差（电压 1e-10 V，电流 1e-13 A）与相对容差（1e-9）之和时，从上次接受的状态缩步重算。通过后采用两个半步的结果。含电感和电容时，在起点和 PWL 折点按最小电感、电容估计初始时间尺度，降低大步长掩盖快速振荡的风险。非平坦的 PWL 斜坡至少划分八个积分区间。直流初值与零时刻激励不同时，起步使用后向欧拉。另对非线性电荷支路核对控制电压、平滑区的位移电流及 MOS 截止边界，见[步长与收敛](docs/charge.md#步长与收敛)。
 
 输出仍保留指定采样点、激励折点和终点。内部误差检验不保证全程误差上界，稀疏输出也可能漏掉两个采样点之间的峰值。核对峰值时请加密输出复算。以 [Orion 复位](examples/orion-reset.cir) 为例，把输出间隔改为 50 ms 后仍会保留 100 µs 的上升沿终点和 50 ms 的终值，后者约为 3.27765 V。
 
-原型限制为输入 2 MiB、含地在内 256 个未知量，单次报告累计最多 100,000 个采样点、1,000,000 次内部瞬态试步（含拒绝的试步），按节点数含地与元件数合计最多 2,000,000 个采样值。超过预算或无法继续细分时间时返回错误。
+输入上限为 2 MiB、含地在内 8,192 个未知量，稀疏分解另受[填充和运算预算](docs/matrix.md)限制。单次报告累计最多 100,000 个采样点、1,000,000 次内部瞬态试步（含拒绝的试步），按节点数含地与元件数合计最多 2,000,000 个采样值。超过预算或无法继续细分时间时返回错误。
 
 PCBCraft 的 `pcb sheet simulate` 与桌面「原理图电路仿真」可把自有库标称 RLC 与已复核的独立 SPICE 子电路转换为网表，通过 `circuitcraft solve -` 读取探针结果。局部试算会先列出未建模端点并要求确认。可选参数研究通过 `check-study` 和 `study` 接收网表、探针和试验条件。器件的原厂模型、端口映射、许可和版本由上游器件库维护。工程需求、模型适用性与验收结论由调用方管理。
 
@@ -108,9 +124,12 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 cargo build --release --locked
 python3 tools/compare_ngspice.py --ngspice /path/to/ngspice
+python3 tools/compare_ngspice.py --matrix sparse --ngspice /path/to/ngspice
+python3 tools/compare_noise.py --ngspice /path/to/ngspice
+python3 tools/benchmark_sparse.py --ngspice /path/to/ngspice
 ```
 
-下表为 0.3.0 在本机重新运行的对照结果。最后一项命令可用于独立复核当前版本，使用 Python 3.9+ 标准库和本机 ngspice。脚本在临时目录运行仓库固定样例，输出包含网表摘要的 JSON。仓库不分发第三方求解器或厂商模型。
+下表为 0.6.0 在本机自动选择稠密求解时的对照结果。对照和规模基准使用 Python 3.9+ 标准库和本机 ngspice。脚本在临时目录运行仓库固定样例，输出包含网表摘要的 JSON。仓库不分发第三方求解器或厂商模型。
 
 | 样例 | 比较对象 | 对 ngspice 47 的最大电压绝对差 |
 |---|---|---:|
@@ -119,10 +138,16 @@ python3 tools/compare_ngspice.py --ngspice /path/to/ngspice
 | [通用二极管](examples/diode.cir) | 工作点及 34 个直流扫描点 | 0.281 µV 以内 |
 | [串联 RLC](examples/rlc.cir) | 121 个交流频点 | 6.80 × 10⁻¹⁵ V |
 | [共源放大级](examples/mos-stage.cir) | 工作点、直流、交流、瞬态 | 4.22 µV 以内 |
+| [MOS 交叠电容](examples/mos-overlap.cir) | 工作点、41 个交流频点、401 个瞬态采样点 | 工作点 29.11 nV 以内，交流 20.00 nV 以内，瞬态 29.75 µV 以内 |
 | [CMOS](examples/cmos.cir) | 工作点及 67 个直流扫描点 | 4.69 nV 以内 |
 | [NPN](examples/bjt-stage.cir) 和 [PNP](examples/pnp-stage.cir) | 工作点、直流、交流及 PNP 瞬态 | 26.89 µV 以内 |
+| [二极管反向恢复](examples/diode-recovery.cir) | 工作点、41 个交流频点、801 个瞬态采样点 | 1.652 µV 以内 |
+| [MOS 漏结](examples/mos-junction.cir) | 工作点、41 个交流频点、601 个瞬态采样点 | 0.449 µV 以内 |
+| [NPN 开关](examples/bjt-switch.cir) | 工作点、41 个交流频点、801 个瞬态采样点 | 交流 64.18 µV 以内，工作点和瞬态 3.626 µV 以内 |
 | [反馈子电路](examples/feedback.cir) | 工作点、交流、瞬态 | 13.61 µV 以内 |
 
-[对照结果](tests/ngspice-47.json)保留 21 项检查、6,270 个采样点的阈值和误差。瞬态将 ngspice 自适应采样线性插值到本工具时间轴上，交流比较复电压。扩展 A 运放用[解析与等效电路测试](tests/devices.rs)独立验证。另有[独立解析测试](tests/numerics.rs)覆盖分压、基尔霍夫电流定律、谐振、二极管偏置及小信号、RC 和 RL 响应、异常电路等。
+[对照结果](tests/ngspice-47.json)保留 33 项检查、9,042 个采样点的阈值和误差。瞬态将 ngspice 自适应采样线性插值到本工具时间轴上，交流比较复电压。三组新增的动态结样例将参考端最大步长限为 5 ps。启用 TOX 的沟道电荷采用[独立积分与端口电流回归](tests/mos_channel.rs)，未计入 ngspice 对照表。扩展 A 运放用[解析与等效电路测试](tests/devices.rs)独立验证。另有[独立解析测试](tests/numerics.rs)覆盖分压、基尔霍夫电流定律、谐振、二极管偏置及小信号、RC 和 RL 响应、异常电路等。
+
+交叠电容样例在栅极驱动端串入 10 kΩ 电阻，W = 10 µm、L = 2 µm。栅源、栅漏电容分别为 21 fF 和 10 fF。输出偏置为 2.9 V。驱动电压从 1.4 V 在 1 ns 内升至 1.6 V，此刻输出约为 2.698 V，4 ns 时约为 2.404 V。[交叠电容测试](tests/mos_overlap.rs)另用解析 RC 响应、恒斜率位移电流和独立电容支路核对算法。示例参数只用于数值验证，扫频范围不代表实际器件的适用带宽。
 
 Orion 算例仅取原理图 R5 = 10 kΩ 和 C9 = 1 µF。假设按键断开，CHIP_PU 不加载，电源从 0 V 在 100 µs 内线性升至 3.3 V。10 ms 时 RESET 约为 2.07991 V。该电路时间常数为 10 ms，芯片实际启动时刻还取决于输入阈值、负载和上电条件。对照数据仅说明这些网表和工况下的数值一致性。

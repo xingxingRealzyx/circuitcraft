@@ -49,6 +49,10 @@ def draw(seed, row, column, nominal, tolerance_pct):
 
 ## 结果与限制
 
+[噪声分析](noise.md)请使用 `solve` 单独运行。参数研究暂不接受 `.noise`，避免将频谱密度或带内有效值当成普通电压、电流波形。
+
+从 0.5.0 起，`check-study` 与 `study` 均接受 [`--matrix auto|dense|sparse`](matrix.md)。例如 `target/release/circuitcraft study --matrix sparse examples/divider-study.json`。预检的 `matrix`、研究报告的 `matrix` 和 `nominal.matrix` 记录同一规模和后端。各组独立建立求解器，改变 RLC 数值后重新分解。
+
 `check-study` 返回 `circuitcraft.study-check/1`。其中 `runs` 为样本组数，`samples` 为每组的输出点数。`study` 返回 `circuitcraft.study/1`。两者的 `input_sha256` 对输入 JSON 的原始字节计算，`nominal.input_sha256` 仅对网表原文计算。
 
 - `nominal` 是可独立复核的完整标称报告，格式与 `solve` 相同。

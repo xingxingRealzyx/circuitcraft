@@ -1,0 +1,382 @@
+{
+  "solver": "circuitcraft 0.6.0",
+  "reference": "ngspice-47",
+  "relative_limit": 1e-05,
+  "cases": {
+    "rc-divider": {
+      "input_sha256": "1a6627965c8aaf8b83a1dc975c6a7c3edbe06032b62d91c50413e67c4402732b",
+      "points": 101,
+      "input_unit": "V",
+      "ngspice_output_rms_v": 6.385651851071273e-07,
+      "ngspice_input_rms": 1.0541587535098973e-05,
+      "input_rms_quadrature": 9.972732936499985e-06,
+      "input_rms_analytic": 9.972734670073475e-06,
+      "dense": {
+        "output_rms_v": 6.385652961097675e-07,
+        "input_rms": 9.972734670073517e-06,
+        "errors": {
+          "output_spectrum": 1.7383133799064865e-07,
+          "input_spectrum": 1.7383133821269325e-07,
+          "gain": 9.658940314238862e-15,
+          "output_rms": 1.7383133754655944e-07,
+          "input_rms_quadrature": 1.738313402110947e-07,
+          "input_rms_analytic": 4.218847493575595e-15
+        },
+        "source_rms_errors": {
+          "R1.thermal": 1.7383133776860404e-07,
+          "R2.thermal": 1.7383133754655944e-07
+        },
+        "worst": 1.738313402110947e-07,
+        "passed": true
+      },
+      "sparse": {
+        "output_rms_v": 6.385652961097675e-07,
+        "input_rms": 9.972734670073517e-06,
+        "errors": {
+          "output_spectrum": 1.7383133799064865e-07,
+          "input_spectrum": 1.7383133821269325e-07,
+          "gain": 9.658940314238862e-15,
+          "output_rms": 1.7383133754655944e-07,
+          "input_rms_quadrature": 1.738313402110947e-07,
+          "input_rms_analytic": 4.218847493575595e-15
+        },
+        "source_rms_errors": {
+          "R1.thermal": 1.7383133776860404e-07,
+          "R2.thermal": 1.7383133754655944e-07
+        },
+        "worst": 1.738313402110947e-07,
+        "passed": true
+      }
+    },
+    "bridge": {
+      "input_sha256": "146caf2a805c3e33ce44520b5f2389e0a07d469636c96f03f4d4f3cc04e8ee7b",
+      "points": 101,
+      "input_unit": "V",
+      "ngspice_output_rms_v": 1.6933415870084237e-06,
+      "ngspice_input_rms": 1.258453362812544e-05,
+      "input_rms_quadrature": 1.2176826965587208e-05,
+      "dense": {
+        "output_rms_v": 1.6933418813642597e-06,
+        "input_rms": 1.2176829082301358e-05,
+        "errors": {
+          "output_spectrum": 1.7383133821269325e-07,
+          "input_spectrum": 1.7383133932291628e-07,
+          "gain": 9.547918011776346e-15,
+          "output_rms": 1.7383133932291628e-07,
+          "input_rms_quadrature": 1.738313399890501e-07
+        },
+        "source_rms_errors": {
+          "RS.thermal": 1.7383133821269325e-07,
+          "R1.thermal": 1.7383133932291628e-07,
+          "R2.thermal": 1.7383133910087167e-07,
+          "R3.thermal": 1.738313399890501e-07,
+          "R4.thermal": 1.738313397670055e-07
+        },
+        "worst": 1.738313399890501e-07,
+        "passed": true
+      },
+      "sparse": {
+        "output_rms_v": 1.6933418813642597e-06,
+        "input_rms": 1.2176829082301356e-05,
+        "errors": {
+          "output_spectrum": 1.7383133821269325e-07,
+          "input_spectrum": 1.7383133910087167e-07,
+          "gain": 9.43689570931383e-15,
+          "output_rms": 1.7383133932291628e-07,
+          "input_rms_quadrature": 1.738313399890501e-07
+        },
+        "source_rms_errors": {
+          "RS.thermal": 1.7383133843473786e-07,
+          "R1.thermal": 1.7383133932291628e-07,
+          "R2.thermal": 1.7383133910087167e-07,
+          "R3.thermal": 1.738313399890501e-07,
+          "R4.thermal": 1.738313397670055e-07
+        },
+        "worst": 1.738313399890501e-07,
+        "passed": true
+      }
+    },
+    "transimpedance": {
+      "input_sha256": "4ef397620fe4648bf116e4e9fa748c5ade6b25252a24c03929f7bcf6d8a2196c",
+      "points": 41,
+      "input_unit": "A",
+      "ngspice_output_rms_v": 4.866389217440381e-06,
+      "ngspice_input_rms": 5.791791727012366e-11,
+      "input_rms_quadrature": 5.757788834628868e-11,
+      "input_rms_analytic": 5.757789835344809e-11,
+      "dense": {
+        "output_rms_v": 4.866390063371336e-06,
+        "input_rms": 5.757789835344809e-11,
+        "errors": {
+          "output_spectrum": 1.7383133821269325e-07,
+          "input_spectrum": 1.7383133799064865e-07,
+          "gain": 4.440892098500626e-16,
+          "output_rms": 1.7383133932291628e-07,
+          "input_rms_quadrature": 1.7380212602446932e-07,
+          "input_rms_analytic": 0.0
+        },
+        "source_rms_errors": {
+          "RF.thermal": 1.7383133932291628e-07
+        },
+        "worst": 1.7383133932291628e-07,
+        "passed": true
+      },
+      "sparse": {
+        "output_rms_v": 4.866390063371336e-06,
+        "input_rms": 5.757789835344809e-11,
+        "errors": {
+          "output_spectrum": 1.7383133821269325e-07,
+          "input_spectrum": 1.7383133799064865e-07,
+          "gain": 4.440892098500626e-16,
+          "output_rms": 1.7383133932291628e-07,
+          "input_rms_quadrature": 1.7380212602446932e-07,
+          "input_rms_analytic": 0.0
+        },
+        "source_rms_errors": {
+          "RF.thermal": 1.7383133932291628e-07
+        },
+        "worst": 1.7383133932291628e-07,
+        "passed": true
+      }
+    },
+    "diode": {
+      "input_sha256": "12723655b3ca1ae5168840c85b8565b065bcc0abeaa389d63435cd1a9eb62dbc",
+      "points": 101,
+      "input_unit": "V",
+      "ngspice_output_rms_v": 4.214360547265597e-07,
+      "ngspice_input_rms": 3.1349544448689723e-06,
+      "input_rms_quadrature": 3.1349544448689783e-06,
+      "dense": {
+        "output_rms_v": 4.214363581658988e-07,
+        "input_rms": 3.1349533935498547e-06,
+        "errors": {
+          "output_spectrum": 7.227061842307592e-07,
+          "input_spectrum": 5.063842788421979e-07,
+          "gain": 1.0553669931301357e-06,
+          "output_rms": 7.200127651874055e-07,
+          "input_rms_quadrature": 3.3535387577998677e-07,
+          "input_rms_direct": 3.353538738926076e-07
+        },
+        "source_rms_errors": {
+          "R1.thermal": 1.229198518526431e-06,
+          "D1.shot": 6.181364020640956e-07,
+          "D1.flicker": 5.478145210791041e-07
+        },
+        "worst": 1.229198518526431e-06,
+        "passed": true
+      },
+      "sparse": {
+        "output_rms_v": 4.214363581658988e-07,
+        "input_rms": 3.1349533935498547e-06,
+        "errors": {
+          "output_spectrum": 7.227061842307592e-07,
+          "input_spectrum": 5.063842788421979e-07,
+          "gain": 1.0553669931301357e-06,
+          "output_rms": 7.200127651874055e-07,
+          "input_rms_quadrature": 3.3535387577998677e-07,
+          "input_rms_direct": 3.353538738926076e-07
+        },
+        "source_rms_errors": {
+          "R1.thermal": 1.229198518526431e-06,
+          "D1.shot": 6.181364020640956e-07,
+          "D1.flicker": 5.478145210791041e-07
+        },
+        "worst": 1.229198518526431e-06,
+        "passed": true
+      }
+    },
+    "bjt": {
+      "input_sha256": "a7e442807b258ae7f56708417612c8702164b832293460a9cf4403f8eb3c6e0a",
+      "points": 101,
+      "input_unit": "V",
+      "ngspice_output_rms_v": 1.6010391103283203e-05,
+      "ngspice_input_rms": 3.2402224912109183e-06,
+      "input_rms_quadrature": 3.240222491210924e-06,
+      "dense": {
+        "output_rms_v": 1.6010387368750372e-05,
+        "input_rms": 3.240222872320434e-06,
+        "errors": {
+          "output_spectrum": 5.697832922146873e-07,
+          "input_spectrum": 2.1890827850423733e-07,
+          "gain": 3.5087509053788324e-07,
+          "output_rms": 2.3325681475228066e-07,
+          "input_rms_quadrature": 1.1761831508749765e-07,
+          "input_rms_direct": 1.1761831686385449e-07
+        },
+        "source_rms_errors": {
+          "RB.thermal": 1.7704381016780957e-07,
+          "RC.thermal": 1.9925470229331665e-07,
+          "RE.thermal": 1.82189050734749e-07,
+          "Q1.collector_shot": 2.451850764639829e-07,
+          "Q1.base_shot": 5.480166614946214e-07,
+          "Q1.flicker": 5.722283995535093e-07
+        },
+        "worst": 5.722283995535093e-07,
+        "passed": true
+      },
+      "sparse": {
+        "output_rms_v": 1.6010387368750372e-05,
+        "input_rms": 3.2402228723204346e-06,
+        "errors": {
+          "output_spectrum": 5.697832922146873e-07,
+          "input_spectrum": 2.1890827828219273e-07,
+          "gain": 3.5087509075992784e-07,
+          "output_rms": 2.3325681475228066e-07,
+          "input_rms_quadrature": 1.1761831530954225e-07,
+          "input_rms_direct": 1.176183170858991e-07
+        },
+        "source_rms_errors": {
+          "RB.thermal": 1.7704381016780957e-07,
+          "RC.thermal": 1.9925470229331665e-07,
+          "RE.thermal": 1.82189050734749e-07,
+          "Q1.collector_shot": 2.451850764639829e-07,
+          "Q1.base_shot": 5.480166614946214e-07,
+          "Q1.flicker": 5.722283995535093e-07
+        },
+        "worst": 5.722283995535093e-07,
+        "passed": true
+      }
+    },
+    "mos": {
+      "input_sha256": "b30b0f669843ab4f4d2a7d842c4e5dd52f36148565f0e65b4903001e93d215f7",
+      "points": 101,
+      "input_unit": "V",
+      "ngspice_output_rms_v": 9.033415877665389e-06,
+      "ngspice_input_rms": 1.8066831935999097e-06,
+      "input_rms_quadrature": 1.806683193599913e-06,
+      "dense": {
+        "output_rms_v": 9.033419003420369e-06,
+        "input_rms": 1.8066838005407675e-06,
+        "errors": {
+          "output_spectrum": 1.5375399746719864e-06,
+          "input_spectrum": 1.5275399591896388e-06,
+          "gain": 1.0267802164065643e-08,
+          "output_rms": 3.4602137466421823e-07,
+          "input_rms_quadrature": 3.3594204928988347e-07,
+          "input_rms_direct": 3.359420510662403e-07
+        },
+        "source_rms_errors": {
+          "RL.thermal": 1.8383134348098906e-07,
+          "M1.channel_thermal": 1.8383134370303367e-07,
+          "M1.flicker": 1.5379876703303097e-06
+        },
+        "worst": 1.5379876703303097e-06,
+        "passed": true
+      },
+      "sparse": {
+        "output_rms_v": 9.033419003420369e-06,
+        "input_rms": 1.8066838005407675e-06,
+        "errors": {
+          "output_spectrum": 1.5375399746719864e-06,
+          "input_spectrum": 1.5275399591896388e-06,
+          "gain": 1.0267802164065643e-08,
+          "output_rms": 3.4602137466421823e-07,
+          "input_rms_quadrature": 3.3594204928988347e-07,
+          "input_rms_direct": 3.359420510662403e-07
+        },
+        "source_rms_errors": {
+          "RL.thermal": 1.8383134348098906e-07,
+          "M1.channel_thermal": 1.8383134370303367e-07,
+          "M1.flicker": 1.5379876703303097e-06
+        },
+        "worst": 1.5379876703303097e-06,
+        "passed": true
+      }
+    },
+    "mos-nlev0": {
+      "input_sha256": "e663a6ec7ba145862616a0fbfc72faa1954d7175ba99a06f1c4e1df0d3f3d90a",
+      "points": 101,
+      "input_unit": "V",
+      "ngspice_output_rms_v": 8.842685643162478e-06,
+      "ngspice_input_rms": 1.7685371463178673e-06,
+      "input_rms_quadrature": 1.76853714631787e-06,
+      "dense": {
+        "output_rms_v": 8.842688239354506e-06,
+        "input_rms": 1.7685376477235565e-06,
+        "errors": {
+          "output_spectrum": 1.5307155074584244e-06,
+          "input_spectrum": 1.5207154919760768e-06,
+          "gain": 1.0267802164065643e-08,
+          "output_rms": 2.935976843865262e-07,
+          "input_rms_quadrature": 2.835143653179273e-07,
+          "input_rms_direct": 2.835143668722395e-07
+        },
+        "source_rms_errors": {
+          "RL.thermal": 1.8383134348098906e-07,
+          "M1.channel_thermal": 1.8383134370303367e-07,
+          "M1.flicker": 1.5324656605919529e-06
+        },
+        "worst": 1.5324656605919529e-06,
+        "passed": true
+      },
+      "sparse": {
+        "output_rms_v": 8.842688239354506e-06,
+        "input_rms": 1.7685376477235565e-06,
+        "errors": {
+          "output_spectrum": 1.5307155074584244e-06,
+          "input_spectrum": 1.5207154919760768e-06,
+          "gain": 1.0267802164065643e-08,
+          "output_rms": 2.935976843865262e-07,
+          "input_rms_quadrature": 2.835143653179273e-07,
+          "input_rms_direct": 2.835143668722395e-07
+        },
+        "source_rms_errors": {
+          "RL.thermal": 1.8383134348098906e-07,
+          "M1.channel_thermal": 1.8383134370303367e-07,
+          "M1.flicker": 1.5324656605919529e-06
+        },
+        "worst": 1.5324656605919529e-06,
+        "passed": true
+      }
+    },
+    "pmos-nlev1": {
+      "input_sha256": "d9f469aab991966ef653dd94a683422af1aae3b438815f387351532c16859dae",
+      "points": 101,
+      "input_unit": "V",
+      "ngspice_output_rms_v": 8.791127316557734e-06,
+      "ngspice_input_rms": 1.7582254808938015e-06,
+      "input_rms_quadrature": 1.7582254808938049e-06,
+      "dense": {
+        "output_rms_v": 8.79112976948975e-06,
+        "input_rms": 1.7582259537499822e-06,
+        "errors": {
+          "output_spectrum": 1.5304242568792148e-06,
+          "input_spectrum": 1.5204242413968672e-06,
+          "gain": 1.0267802164065643e-08,
+          "output_rms": 2.790236026672943e-07,
+          "input_rms_quadrature": 2.689394407173751e-07,
+          "input_rms_direct": 2.689394424937319e-07
+        },
+        "source_rms_errors": {
+          "RL.thermal": 1.8383134348098906e-07,
+          "M1.channel_thermal": 1.8383134370303367e-07,
+          "M1.flicker": 1.532465662812399e-06
+        },
+        "worst": 1.532465662812399e-06,
+        "passed": true
+      },
+      "sparse": {
+        "output_rms_v": 8.79112976948975e-06,
+        "input_rms": 1.7582259537499822e-06,
+        "errors": {
+          "output_spectrum": 1.5304242568792148e-06,
+          "input_spectrum": 1.5204242413968672e-06,
+          "gain": 1.0267802164065643e-08,
+          "output_rms": 2.790236026672943e-07,
+          "input_rms_quadrature": 2.689394407173751e-07,
+          "input_rms_direct": 2.689394424937319e-07
+        },
+        "source_rms_errors": {
+          "RL.thermal": 1.8383134348098906e-07,
+          "M1.channel_thermal": 1.8383134370303367e-07,
+          "M1.flicker": 1.532465662812399e-06
+        },
+        "worst": 1.532465662812399e-06,
+        "passed": true
+      }
+    }
+  },
+  "points_per_backend": 748,
+  "sources_per_backend": 26,
+  "passed": true
+}

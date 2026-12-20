@@ -1,0 +1,294 @@
+{
+  "solver": "circuitcraft 0.5.0",
+  "platform": "Darwin",
+  "machine": "arm64",
+  "repeats": 3,
+  "limits": {
+    "volts": 1e-08,
+    "amps": 1e-09
+  },
+  "cases": [
+    {
+      "name": "mos-stage",
+      "input_sha256": "963dc8456500c90a9d9500b54b9afd892c1a40bd722690e9c1ccdaff9545af03",
+      "auto": {
+        "matrix": {
+          "unknowns": 6,
+          "backend": "dense"
+        },
+        "median_ms": 7.106,
+        "max_peak_rss_mib": 2.234
+      },
+      "forced_sparse": {
+        "matrix": {
+          "unknowns": 6,
+          "backend": "sparse"
+        },
+        "median_ms": 10.522,
+        "max_peak_rss_mib": 2.281
+      },
+      "dense_vs_sparse": {
+        "max_abs_v": 0.0,
+        "max_abs_a": 1.734723475976807e-18
+      }
+    },
+    {
+      "name": "bjt-switch",
+      "input_sha256": "27cfc7efd171ff86ecd07136b5e0ad03d2314c29c73cbef76b643d12b14584f9",
+      "auto": {
+        "matrix": {
+          "unknowns": 9,
+          "backend": "dense"
+        },
+        "median_ms": 182.897,
+        "max_peak_rss_mib": 2.359
+      },
+      "forced_sparse": {
+        "matrix": {
+          "unknowns": 9,
+          "backend": "sparse"
+        },
+        "median_ms": 387.011,
+        "max_peak_rss_mib": 2.484
+      },
+      "dense_vs_sparse": {
+        "max_abs_v": 2.5157653738006047e-13,
+        "max_abs_a": 1.1492543028346347e-16
+      }
+    },
+    {
+      "name": "cmos-charge",
+      "input_sha256": "14930fa934e6e3d39a4542b209715f39fbfac8d4ea94e7f026b5f39681f1e04f",
+      "auto": {
+        "matrix": {
+          "unknowns": 18,
+          "backend": "dense"
+        },
+        "median_ms": 924.659,
+        "max_peak_rss_mib": 2.297
+      },
+      "forced_sparse": {
+        "matrix": {
+          "unknowns": 18,
+          "backend": "sparse"
+        },
+        "median_ms": 1060.99,
+        "max_peak_rss_mib": 2.5
+      },
+      "dense_vs_sparse": {
+        "max_abs_v": 1.131499338669073e-10,
+        "max_abs_a": 2.4810800983154913e-11
+      }
+    },
+    {
+      "name": "divider-256",
+      "input_sha256": "0b4ff0076a4cc6169209ea77d95afa38f2fff5df17b6f2a51bc507d022c6f2d8",
+      "auto": {
+        "matrix": {
+          "unknowns": 256,
+          "backend": "dense"
+        },
+        "median_ms": 5.043,
+        "max_peak_rss_mib": 5.047
+      },
+      "forced_sparse": {
+        "matrix": {
+          "unknowns": 256,
+          "backend": "sparse"
+        },
+        "median_ms": 4.043,
+        "max_peak_rss_mib": 2.828
+      },
+      "dense_vs_sparse": {
+        "max_abs_v": 0.0,
+        "max_abs_a": 1.2197274440461925e-19
+      },
+      "independent": {
+        "max_abs_v": 1.8207657603852567e-14,
+        "max_abs_a": 5.692061405548898e-19
+      }
+    },
+    {
+      "name": "divider-1024",
+      "input_sha256": "9c26daf2320f3cca9bdaff4067accfc5bdc5b92d4019ba65c7929eb51eebc878",
+      "auto": {
+        "matrix": {
+          "unknowns": 1024,
+          "backend": "sparse"
+        },
+        "median_ms": 4.817,
+        "max_peak_rss_mib": 4.359
+      },
+      "independent": {
+        "max_abs_v": 6.055156376305604e-13,
+        "max_abs_a": 2.4536426899588945e-18
+      }
+    },
+    {
+      "name": "divider-4096",
+      "input_sha256": "67c56591e2323ba5c090ce5e7f28476dd231cb0bc174b1f478be0811c8f58533",
+      "auto": {
+        "matrix": {
+          "unknowns": 4096,
+          "backend": "sparse"
+        },
+        "median_ms": 8.016,
+        "max_peak_rss_mib": 9.734
+      },
+      "independent": {
+        "max_abs_v": 4.685807297732936e-12,
+        "max_abs_a": 7.75490426946834e-18
+      }
+    },
+    {
+      "name": "divider-8192",
+      "input_sha256": "ee60d92fbc496bbff1b8d3895a587213c9206313640c5934524078aafddc0672",
+      "auto": {
+        "matrix": {
+          "unknowns": 8192,
+          "backend": "sparse"
+        },
+        "median_ms": 12.884,
+        "max_peak_rss_mib": 16.859
+      },
+      "independent": {
+        "max_abs_v": 1.1574408098624644e-11,
+        "max_abs_a": 1.1234939133262633e-17
+      },
+      "ngspice": {
+        "node": "x4095",
+        "samples": 1,
+        "max_abs_v": 8.921641203585295e-12
+      }
+    },
+    {
+      "name": "sweep-1024",
+      "input_sha256": "deeff0aaa1e0b6197f90e88d31589902cdc9c8e8c59454bd464c75a9f548f710",
+      "auto": {
+        "matrix": {
+          "unknowns": 1024,
+          "backend": "sparse"
+        },
+        "median_ms": 7.336,
+        "max_peak_rss_mib": 5.094
+      },
+      "independent": {
+        "max_abs_v": 5.054845431118338e-13,
+        "max_abs_a": 2.081583467877443e-18
+      },
+      "ngspice": {
+        "node": "x511",
+        "samples": 9,
+        "max_abs_v": 6.31494856406789e-13
+      }
+    },
+    {
+      "name": "rc-126",
+      "input_sha256": "6a4959c0852a874816078a4f31caa32ab43864f221599ef2d7264e82dc466fa4",
+      "auto": {
+        "matrix": {
+          "unknowns": 255,
+          "backend": "dense"
+        },
+        "median_ms": 19.804,
+        "max_peak_rss_mib": 4.562
+      },
+      "forced_sparse": {
+        "matrix": {
+          "unknowns": 255,
+          "backend": "sparse"
+        },
+        "median_ms": 4.896,
+        "max_peak_rss_mib": 3.016
+      },
+      "dense_vs_sparse": {
+        "max_abs_v": 1.1348595069677495e-13,
+        "max_abs_a": 2.241360077977442e-16
+      },
+      "independent": {
+        "max_abs_v": 1.3500826564719224e-13,
+        "max_abs_a": 2.4670219742198515e-16
+      }
+    },
+    {
+      "name": "rc-510",
+      "input_sha256": "60bdd673243e7c27bd71a3017d6f0c47c51c97c40a672c000a9db436aded7e06",
+      "auto": {
+        "matrix": {
+          "unknowns": 1023,
+          "backend": "sparse"
+        },
+        "median_ms": 8.157,
+        "max_peak_rss_mib": 4.844
+      },
+      "independent": {
+        "max_abs_v": 2.441054261785102e-12,
+        "max_abs_a": 1.0711545040966458e-15
+      },
+      "ngspice": {
+        "node": "x510",
+        "samples": 7,
+        "max_abs_v": 4.1822630385800646e-12
+      }
+    },
+    {
+      "name": "transient-510",
+      "input_sha256": "1818b4972b428d1e39a02faf40eaa6384d01dca01eeafefa2b01189e6605e4de",
+      "auto": {
+        "matrix": {
+          "unknowns": 1023,
+          "backend": "sparse"
+        },
+        "median_ms": 122.152,
+        "max_peak_rss_mib": 5.188
+      },
+      "independent": {
+        "max_abs_v": 1.2784773725793563e-09,
+        "max_abs_a": 1.5383389007084247e-12
+      }
+    },
+    {
+      "name": "grid-32",
+      "input_sha256": "cecaf629a02a25f518f5e055a22a982baa15d5253a1fefed7ee5572e47774eb8",
+      "auto": {
+        "matrix": {
+          "unknowns": 1027,
+          "backend": "sparse"
+        },
+        "median_ms": 11.509,
+        "max_peak_rss_mib": 6.469
+      },
+      "independent": {
+        "max_abs_v": 0.0,
+        "max_abs_a": 1.621341949586963e-13
+      },
+      "ngspice": {
+        "node": "x528",
+        "samples": 1,
+        "max_abs_v": 1.8207657603852567e-14
+      }
+    },
+    {
+      "name": "grid-90",
+      "input_sha256": "bca1ea2bed64452401a1806182e2d8ace9a62ba4e20dc42c4058beb196155676",
+      "auto": {
+        "matrix": {
+          "unknowns": 8103,
+          "backend": "sparse"
+        },
+        "median_ms": 165.283,
+        "max_peak_rss_mib": 40.078
+      },
+      "independent": {
+        "max_abs_v": 0.0,
+        "max_abs_a": 1.9215184998699897e-13
+      },
+      "ngspice": {
+        "node": "x4095",
+        "samples": 1,
+        "max_abs_v": 2.2881696537524476e-13
+      }
+    }
+  ],
+  "reference": "ngspice-47"
+}

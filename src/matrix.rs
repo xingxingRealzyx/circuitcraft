@@ -1,101 +1,118 @@
-//! Dense complex elimination for small circuit blocks. The ground row is fixed.
-//! A zero pivot is reported to the caller, never repaired with a hidden shunt.
+//! Solver choice is local to the request. Both backends consume the same
+//! MNA stamps and fix ground independently of element order.
+mod dense;
+mod sparse;
+
+use dense::Dense;
 use num_complex::Complex64 as C;
+use serde::Serialize;
+use sparse::Sparse;
+
+pub(crate) use sparse::Cache;
+pub const DENSE_LIMIT: usize = 256;
+pub const MAX_UNKNOWNS: usize = 8192;
+
+/// Auto preserves the dense solver on small decks. Explicit requests never
+/// switch algorithms after a failed factorization.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Backend {
+    #[default]
+    Auto,
+    Dense,
+    Sparse,
+}
+
+/// Includes the ground row, branch currents and private device states.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct MatrixInfo {
+    pub unknowns: usize,
+    pub backend: Backend,
+}
+
+impl MatrixInfo {
+    pub(crate) fn resolve(unknowns: usize, requested: Backend) -> Result<Self, String> {
+        if unknowns > MAX_UNKNOWNS {
+            return Err(format!(
+                "circuit requires {unknowns} unknowns including ground; maximum is {MAX_UNKNOWNS}"
+            ));
+        }
+        let backend = match requested {
+            Backend::Auto if unknowns <= DENSE_LIMIT => Backend::Dense,
+            Backend::Auto => Backend::Sparse,
+            Backend::Dense if unknowns > DENSE_LIMIT => {
+                return Err(format!(
+                    "dense solver supports up to {DENSE_LIMIT} unknowns including ground; requested {unknowns}, use auto or sparse"
+                ));
+            }
+            backend => backend,
+        };
+        Ok(Self { unknowns, backend })
+    }
+}
+
+enum Storage {
+    Dense(Dense),
+    Sparse(Sparse),
+}
 
 pub(crate) struct Matrix {
-    rows: Vec<Vec<C>>,
-    size: usize,
+    transposed: bool,
+    storage: Storage,
+    n: usize,
 }
 
 impl Matrix {
-    pub fn new(size: usize) -> Self {
-        let mut rows = vec![vec![C::ZERO; size + 1]; size];
-        rows[0][0] = C::ONE;
-        Self { rows, size }
+    pub fn new(info: MatrixInfo) -> Self {
+        let n = info.unknowns;
+        let storage = match info.backend {
+            Backend::Dense => Storage::Dense(Dense::new(n)),
+            Backend::Sparse => Storage::Sparse(Sparse::new(n)),
+            Backend::Auto => unreachable!("resolve backend before stamping"),
+        };
+        Self {
+            storage,
+            n,
+            transposed: false,
+        }
+    }
+
+    /// Stamp the ordinary AC equations into Aᵀ, with the voltage observation
+    /// replacing all independent AC excitations in the right-hand side.
+    pub fn adjoint(info: MatrixInfo, output: usize, reference: usize) -> Self {
+        let mut a = Self::new(info);
+        a.rhs(output, 1.);
+        a.rhs(reference, -1.);
+        a.transposed = true;
+        a
     }
 
     pub fn add(&mut self, row: usize, col: usize, value: impl Into<C>) {
-        if row != 0 && col != 0 {
-            self.rows[row][col] += value.into();
+        if row == 0 || col == 0 {
+            return;
+        }
+        let (row, col) = if self.transposed {
+            if col == self.n {
+                return;
+            }
+            (col, row)
+        } else {
+            (row, col)
+        };
+        match &mut self.storage {
+            Storage::Dense(d) => d.add(row, col, value),
+            Storage::Sparse(s) => s.add(row, col, value.into()),
         }
     }
 
     pub fn rhs(&mut self, row: usize, value: impl Into<C>) {
-        self.add(row, self.size, value);
+        self.add(row, self.n, value);
     }
 
-    pub fn solve(mut self, labels: &[String]) -> Result<Vec<C>, String> {
-        let n = self.size;
-        for (i, row) in self.rows.iter_mut().enumerate() {
-            let scale = row[..n].iter().map(|z| z.norm()).fold(0.0, f64::max);
-            if scale == 0.0 {
-                return Err(format!(
-                    "unconstrained {} (floating node or invalid branch)",
-                    labels[i]
-                ));
-            }
-            for z in row {
-                *z /= scale;
-                if !z.is_finite() {
-                    return Err("non-finite matrix coefficient".into());
-                }
-            }
+    pub fn solve(self, labels: &[String], cache: &Cache) -> Result<Vec<C>, String> {
+        match self.storage {
+            Storage::Dense(d) => d.solve(labels),
+            Storage::Sparse(s) => s.solve(labels, cache),
         }
-        // Row normalization followed by partial pivoting. Keep the original for a
-        // backward-error check, especially important for badly scaled RLC networks.
-        let original = self.rows.clone();
-        for (k, label) in labels.iter().enumerate() {
-            let pivot = (k..n)
-                .max_by(|&i, &j| {
-                    self.rows[i][k]
-                        .norm_sqr()
-                        .total_cmp(&self.rows[j][k].norm_sqr())
-                })
-                .unwrap();
-            self.rows.swap(k, pivot);
-            let (upper, lower) = self.rows.split_at_mut(k + 1);
-            let row = &upper[k];
-            if row[k].norm() < 32.0 * f64::EPSILON {
-                return Err(format!(
-                    "singular or ill-conditioned system at {label}; check ground and ideal sources"
-                ));
-            }
-            for other in lower {
-                if other[k] == C::ZERO {
-                    continue;
-                }
-                let multiplier = other[k] / row[k];
-                for j in k + 1..=n {
-                    other[j] -= multiplier * row[j];
-                }
-            }
-        }
-
-        let mut x = vec![C::ZERO; n];
-        for (i, row) in self.rows.iter().enumerate().rev() {
-            let mut rhs = row[n];
-            for j in i + 1..n {
-                rhs -= row[j] * x[j];
-            }
-            x[i] = rhs / row[i];
-            if !x[i].is_finite() {
-                return Err(format!("non-finite solution at {}", labels[i]));
-            }
-        }
-        for (i, row) in original.iter().enumerate() {
-            let mut residual = -row[n];
-            let mut scale = row[n].norm();
-            for (&a, &b) in row.iter().zip(&x) {
-                residual += a * b;
-                scale += (a * b).norm();
-            }
-            if !residual.is_finite()
-                || !scale.is_finite()
-                || residual.norm() > 1e-12 + 1e-10 * scale
-            {
-                return Err(format!("excessive linear residual at {}", labels[i]));
-            }
-        }
-        Ok(x)
     }
 }

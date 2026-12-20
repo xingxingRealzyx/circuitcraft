@@ -1,0 +1,370 @@
+{
+  "solver": "circuitcraft 0.6.0",
+  "reference": "ngspice-47",
+  "matrices": {
+    "orion-reset.cir": {
+      "unknowns": 5,
+      "backend": "sparse"
+    },
+    "diode.cir": {
+      "unknowns": 4,
+      "backend": "sparse"
+    },
+    "diode-recovery.cir": {
+      "unknowns": 5,
+      "backend": "sparse"
+    },
+    "mos-stage.cir": {
+      "unknowns": 6,
+      "backend": "sparse"
+    },
+    "mos-overlap.cir": {
+      "unknowns": 9,
+      "backend": "sparse"
+    },
+    "mos-junction.cir": {
+      "unknowns": 5,
+      "backend": "sparse"
+    },
+    "bjt-stage.cir": {
+      "unknowns": 8,
+      "backend": "sparse"
+    },
+    "bjt-switch.cir": {
+      "unknowns": 9,
+      "backend": "sparse"
+    },
+    "pnp-stage.cir": {
+      "unknowns": 8,
+      "backend": "sparse"
+    },
+    "cmos.cir": {
+      "unknowns": 6,
+      "backend": "sparse"
+    },
+    "feedback.cir": {
+      "unknowns": 10,
+      "backend": "sparse"
+    },
+    "rlc.cir": {
+      "unknowns": 7,
+      "backend": "sparse"
+    }
+  },
+  "inputs_sha256": {
+    "orion-reset.cir": "c4a1419d120a8f3139f3f28213b5aa6a24a641ab5aa17f586ab31c67296b5e79",
+    "diode.cir": "0270681139a79253c0a4322548eec5681ef314f8069d030bd8dbb20ccf815f3e",
+    "diode-recovery.cir": "be2d21d1871131d9b9a1e06c676e831275b027fd227ab90f012e3506143fc892",
+    "mos-stage.cir": "963dc8456500c90a9d9500b54b9afd892c1a40bd722690e9c1ccdaff9545af03",
+    "mos-overlap.cir": "caa28f365b0c8412f37a112c655f3a3755588db3912cc33cccbe586684f99fa6",
+    "mos-junction.cir": "4293c107c48273d5a6a35cfce91825579a32f65311d847b3a892f207df964766",
+    "bjt-stage.cir": "e19cc1559456416f9a372cf235ab8a1c3d3dc8c017486167db049e28d2eea85e",
+    "bjt-switch.cir": "27cfc7efd171ff86ecd07136b5e0ad03d2314c29c73cbef76b643d12b14584f9",
+    "pnp-stage.cir": "4935163aa0e6a0544c847c376cebdd31c9d4909800f649e3677595d8a772b7d7",
+    "cmos.cir": "f098b6a44213d9f8a9af5723f411409144f2d7448454ee45ac8748834a82cad9",
+    "feedback.cir": "8337c053f113c3fa45a53914e8dbdeaa4c2d4945464d1709287e74dbbcaaa824",
+    "rlc.cir": "9c5c5501c338cc356fc1d1dc3c8215086e7d1fad23b3edf7a58c1f02113e308d"
+  },
+  "checks": [
+    {
+      "example": "orion-reset.cir",
+      "kind": "tran",
+      "node": "reset",
+      "samples": 5001,
+      "max_abs_error_v": 6.850966670753078e-06,
+      "limit_v": 0.002,
+      "passed": true
+    },
+    {
+      "example": "orion-reset.cir",
+      "kind": "ac",
+      "node": "reset",
+      "samples": 31,
+      "max_abs_error_v": 4.47545209131181e-16,
+      "limit_v": 1e-08,
+      "passed": true
+    },
+    {
+      "example": "diode.cir",
+      "kind": "op",
+      "node": "out",
+      "samples": 1,
+      "max_abs_error_v": 2.803528685868528e-07,
+      "limit_v": 1e-06,
+      "passed": true
+    },
+    {
+      "example": "diode.cir",
+      "kind": "dc",
+      "node": "out",
+      "samples": 34,
+      "max_abs_error_v": 2.8035282895189084e-07,
+      "limit_v": 1e-06,
+      "passed": true
+    },
+    {
+      "example": "diode-recovery.cir",
+      "kind": "op",
+      "node": "out",
+      "samples": 1,
+      "max_abs_error_v": 1.9875537171643032e-07,
+      "limit_v": 1e-06,
+      "passed": true
+    },
+    {
+      "example": "diode-recovery.cir",
+      "kind": "ac",
+      "node": "out",
+      "samples": 41,
+      "max_abs_error_v": 6.387513940936037e-08,
+      "limit_v": 1e-06,
+      "passed": true
+    },
+    {
+      "example": "diode-recovery.cir",
+      "kind": "tran",
+      "node": "out",
+      "samples": 801,
+      "max_abs_error_v": 1.6515421773499739e-06,
+      "limit_v": 1e-05,
+      "passed": true,
+      "reference_max_step_s": 5e-12
+    },
+    {
+      "example": "mos-stage.cir",
+      "kind": "op",
+      "node": "out",
+      "samples": 1,
+      "max_abs_error_v": 4.583826651582967e-09,
+      "limit_v": 1e-06,
+      "passed": true
+    },
+    {
+      "example": "mos-stage.cir",
+      "kind": "dc",
+      "node": "out",
+      "samples": 71,
+      "max_abs_error_v": 1.3012202648710058e-08,
+      "limit_v": 1e-06,
+      "passed": true
+    },
+    {
+      "example": "mos-stage.cir",
+      "kind": "ac",
+      "node": "out",
+      "samples": 61,
+      "max_abs_error_v": 1.4011189986007366e-09,
+      "limit_v": 1e-06,
+      "passed": true
+    },
+    {
+      "example": "mos-stage.cir",
+      "kind": "tran",
+      "node": "out",
+      "samples": 101,
+      "max_abs_error_v": 4.212948034876263e-06,
+      "limit_v": 0.0001,
+      "passed": true
+    },
+    {
+      "example": "mos-overlap.cir",
+      "kind": "op",
+      "node": "out",
+      "samples": 1,
+      "max_abs_error_v": 2.9100001075477167e-08,
+      "limit_v": 1e-06,
+      "passed": true
+    },
+    {
+      "example": "mos-overlap.cir",
+      "kind": "ac",
+      "node": "out",
+      "samples": 41,
+      "max_abs_error_v": 1.999977683904955e-08,
+      "limit_v": 1e-06,
+      "passed": true
+    },
+    {
+      "example": "mos-overlap.cir",
+      "kind": "tran",
+      "node": "out",
+      "samples": 401,
+      "max_abs_error_v": 2.9749432192360814e-05,
+      "limit_v": 0.0001,
+      "passed": true
+    },
+    {
+      "example": "mos-junction.cir",
+      "kind": "op",
+      "node": "out",
+      "samples": 1,
+      "max_abs_error_v": 6.0200000540078236e-09,
+      "limit_v": 1e-06,
+      "passed": true
+    },
+    {
+      "example": "mos-junction.cir",
+      "kind": "ac",
+      "node": "out",
+      "samples": 41,
+      "max_abs_error_v": 1.9999975913718294e-09,
+      "limit_v": 1e-06,
+      "passed": true
+    },
+    {
+      "example": "mos-junction.cir",
+      "kind": "tran",
+      "node": "out",
+      "samples": 601,
+      "max_abs_error_v": 4.4897454465342435e-07,
+      "limit_v": 1e-05,
+      "passed": true,
+      "reference_max_step_s": 5e-12
+    },
+    {
+      "example": "bjt-stage.cir",
+      "kind": "op",
+      "node": "out",
+      "samples": 1,
+      "max_abs_error_v": 1.230481259995031e-06,
+      "limit_v": 1e-05,
+      "passed": true
+    },
+    {
+      "example": "bjt-stage.cir",
+      "kind": "dc",
+      "node": "out",
+      "samples": 91,
+      "max_abs_error_v": 1.4188233439238473e-06,
+      "limit_v": 1e-05,
+      "passed": true
+    },
+    {
+      "example": "bjt-stage.cir",
+      "kind": "ac",
+      "node": "out",
+      "samples": 61,
+      "max_abs_error_v": 1.7337227466995841e-06,
+      "limit_v": 1e-05,
+      "passed": true
+    },
+    {
+      "example": "bjt-switch.cir",
+      "kind": "op",
+      "node": "out",
+      "samples": 1,
+      "max_abs_error_v": 3.380129295127432e-06,
+      "limit_v": 1e-05,
+      "passed": true
+    },
+    {
+      "example": "bjt-switch.cir",
+      "kind": "ac",
+      "node": "out",
+      "samples": 41,
+      "max_abs_error_v": 6.417754841994028e-05,
+      "limit_v": 0.0001,
+      "passed": true
+    },
+    {
+      "example": "bjt-switch.cir",
+      "kind": "tran",
+      "node": "out",
+      "samples": 801,
+      "max_abs_error_v": 3.625212252611476e-06,
+      "limit_v": 1e-05,
+      "passed": true,
+      "reference_max_step_s": 5e-12
+    },
+    {
+      "example": "pnp-stage.cir",
+      "kind": "op",
+      "node": "out",
+      "samples": 1,
+      "max_abs_error_v": 1.202665039556905e-06,
+      "limit_v": 1e-05,
+      "passed": true
+    },
+    {
+      "example": "pnp-stage.cir",
+      "kind": "dc",
+      "node": "out",
+      "samples": 91,
+      "max_abs_error_v": 1.3822908295768599e-06,
+      "limit_v": 1e-05,
+      "passed": true
+    },
+    {
+      "example": "pnp-stage.cir",
+      "kind": "ac",
+      "node": "out",
+      "samples": 61,
+      "max_abs_error_v": 1.7098322837583169e-06,
+      "limit_v": 1e-05,
+      "passed": true
+    },
+    {
+      "example": "pnp-stage.cir",
+      "kind": "tran",
+      "node": "out",
+      "samples": 101,
+      "max_abs_error_v": 2.688160368879977e-05,
+      "limit_v": 0.0002,
+      "passed": true
+    },
+    {
+      "example": "cmos.cir",
+      "kind": "op",
+      "node": "out",
+      "samples": 1,
+      "max_abs_error_v": 2.2870594307278225e-14,
+      "limit_v": 1e-05,
+      "passed": true
+    },
+    {
+      "example": "cmos.cir",
+      "kind": "dc",
+      "node": "out",
+      "samples": 67,
+      "max_abs_error_v": 4.68815775089837e-09,
+      "limit_v": 1e-05,
+      "passed": true
+    },
+    {
+      "example": "feedback.cir",
+      "kind": "op",
+      "node": "out",
+      "samples": 1,
+      "max_abs_error_v": 3.9834247012038304e-12,
+      "limit_v": 1e-08,
+      "passed": true
+    },
+    {
+      "example": "feedback.cir",
+      "kind": "ac",
+      "node": "out",
+      "samples": 71,
+      "max_abs_error_v": 1.1173184560932257e-11,
+      "limit_v": 1e-08,
+      "passed": true
+    },
+    {
+      "example": "feedback.cir",
+      "kind": "tran",
+      "node": "out",
+      "samples": 301,
+      "max_abs_error_v": 1.3604870667149882e-05,
+      "limit_v": 0.0001,
+      "passed": true
+    },
+    {
+      "example": "rlc.cir",
+      "kind": "ac",
+      "node": "out",
+      "samples": 121,
+      "max_abs_error_v": 6.799832799771533e-15,
+      "limit_v": 1e-08,
+      "passed": true
+    }
+  ]
+}

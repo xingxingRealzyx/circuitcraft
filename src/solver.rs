@@ -1,11 +1,16 @@
 //! Modified nodal analysis. Unknowns are node voltages (including a fixed
 //! ground), branch currents and op amp states. Report current entering pin 1.
+mod channel;
+mod charge;
 mod devices;
+mod junction;
+pub(crate) mod noise;
+mod returns;
 mod transient;
 pub(crate) use transient::StepControl;
 
 use crate::circuit::{Circuit, Diode, Element, Kind, Source};
-use crate::matrix::Matrix;
+use crate::matrix::{Backend, Cache, Matrix, MatrixInfo};
 use num_complex::Complex64 as C;
 use std::f64::consts::TAU;
 
@@ -15,9 +20,43 @@ const MAX_ITERATIONS: usize = 100;
 
 pub(crate) struct Solver<'a> {
     pub circuit: &'a Circuit,
+    pub matrix: MatrixInfo,
+    cache: Cache,
     labels: Vec<String>,
+    // First public branch unknown per element. Used for devices with a
+    // branch equation in stamping, terminal currents and noise injections.
+    branches: Vec<usize>,
     nonlinear: Vec<&'a Element>,
     amps: Vec<(&'a Element, usize)>,
+    capacitors: Vec<Capacitor>,
+    charges: Vec<charge::Charge<'a>>,
+}
+
+// Both explicit capacitors and MOS overlaps use one branch unknown per
+// distinct capacitance so TR-BDF2 can recover its previous displacement current.
+struct Capacitor {
+    p: usize,
+    n: usize,
+    farads: f64,
+    branch: usize,
+    drain_owner: Option<usize>,
+}
+
+impl Capacitor {
+    fn voltage(&self, x: &[C]) -> C {
+        x[self.p] - x[self.n]
+    }
+
+    fn stamp(&self, a: &mut Matrix, mode: Mode<'_>) {
+        let k = self.branch;
+        let (rate, history) = mode.companion(self.farads, |x| self.voltage(x), |x| x[k]);
+        a.add(self.p, k, 1.);
+        a.add(self.n, k, -1.);
+        a.add(k, self.p, -rate);
+        a.add(k, self.n, rate);
+        a.add(k, k, 1.);
+        a.rhs(k, history);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -124,13 +163,25 @@ impl Diode {
 }
 
 impl<'a> Solver<'a> {
-    pub fn new(circuit: &'a Circuit) -> Result<Self, String> {
+    pub fn new(circuit: &'a Circuit, backend: Backend) -> Result<Self, String> {
         let mut labels: Vec<_> = circuit.nodes.iter().map(|n| format!("V({n})")).collect();
         let mut nonlinear = Vec::new();
         let mut amps = Vec::new();
+        let mut capacitors = Vec::new();
+        let mut branches = Vec::with_capacity(circuit.elements.len());
         for e in &circuit.elements {
+            branches.push(labels.len());
             match &e.kind {
                 Kind::E { .. } | Kind::V(_) | Kind::C(_) | Kind::L(_) => {
+                    if let Kind::C(farads) = e.kind {
+                        capacitors.push(Capacitor {
+                            p: e.p,
+                            n: e.n,
+                            farads,
+                            branch: labels.len(),
+                            drain_owner: None,
+                        });
+                    }
                     labels.push(format!("I({})", e.name))
                 }
                 Kind::D(_) | Kind::Q { .. } | Kind::M { .. } => nonlinear.push(e),
@@ -143,19 +194,47 @@ impl<'a> Solver<'a> {
                 _ => {}
             }
         }
-        if labels.len() > 256 {
-            return Err("dense solver supports up to 256 unknowns including ground".into());
+        // Append internal states after the public branches. The physical
+        // drain stays pin 1 even when the conducting channel reverses direction.
+        let mut charges = vec![];
+        for (i, e) in circuit.elements.iter().enumerate() {
+            charge::Charge::collect(e, i, &mut labels, &mut charges);
+            if let Kind::M { gate, cgs, cgd, .. } = e.kind {
+                for (p, farads, label, drain_owner) in
+                    [(e.p, cgd, "dg", Some(i)), (e.n, cgs, "sg", None)]
+                {
+                    if farads > 0. && p != gate {
+                        capacitors.push(Capacitor {
+                            p,
+                            n: gate,
+                            farads,
+                            branch: labels.len(),
+                            drain_owner,
+                        });
+                        labels.push(format!("I{label}({})", e.name));
+                    }
+                }
+            }
         }
         Ok(Self {
             circuit,
+            matrix: MatrixInfo::resolve(labels.len(), backend)?,
+            cache: Cache::default(),
             labels,
+            branches,
             nonlinear,
             amps,
+            capacitors,
+            charges,
         })
     }
 
     pub fn needs_ac_bias(&self) -> bool {
         !self.nonlinear.is_empty() || !self.amps.is_empty()
+    }
+
+    pub fn check_returns(&self, ac: bool) -> Result<(), String> {
+        returns::validate(self.circuit, ac && !self.needs_ac_bias())
     }
 
     pub fn initial(&self) -> Vec<C> {
@@ -169,21 +248,33 @@ impl<'a> Solver<'a> {
         first: bool,
         seed_mos: bool,
     ) -> Result<Vec<C>, String> {
-        let mut a = Matrix::new(self.labels.len());
-        let mut branch = self.circuit.nodes.len();
-        for e in &self.circuit.elements {
+        let mut a = Matrix::new(self.matrix);
+        self.stamp(&mut a, mode, guess, first, seed_mos)?;
+        a.solve(&self.labels, &self.cache)
+    }
+
+    fn stamp(
+        &self,
+        a: &mut Matrix,
+        mode: Mode<'_>,
+        guess: &[C],
+        first: bool,
+        seed_mos: bool,
+    ) -> Result<(), String> {
+        for (e, &branch) in self.circuit.elements.iter().zip(&self.branches) {
             let (p, n) = (e.p, e.n);
             let (g, offset) = match &e.kind {
                 Kind::R(r) => (1.0 / r, C::ZERO),
                 Kind::I(s) => (0.0, mode.source(&e.name, s)),
+                Kind::C(_) => continue, // Stamped with internal branches below.
                 Kind::D(_) | Kind::Q { .. } | Kind::M { .. } => {
                     let (main, extra) = e
                         .flows(guess)
                         .map_err(|s| format!("line {} ({}): {s}", e.line, e.name))?;
                     let ac = matches!(mode, Mode::Ac(..));
-                    main.stamp(&mut a, guess, ac);
+                    main.stamp(a, guess, ac);
                     if let Some(flow) = extra {
-                        flow.stamp(&mut a, guess, ac);
+                        flow.stamp(a, guess, ac);
                     }
                     // A floating, initially off MOS pair can prevent the first
                     // Newton step. A temporary D-S conductance only seeds it.
@@ -201,7 +292,6 @@ impl<'a> Solver<'a> {
                     model,
                 } => {
                     let (k, pole, rate) = (branch, branch + 1, branch + 2);
-                    branch += 3;
                     // tau*dP/dt + P = AOL * (V+ - V-). Store the conjugate
                     // tau*dP/dt too, just like a capacitor's branch current.
                     let (coef, hist) = mode.companion(model.tau, |x| x[pole], |x| x[rate]);
@@ -230,17 +320,12 @@ impl<'a> Solver<'a> {
                 kind => {
                     // The branch equation is av * (Vp - Vn) + ai * I = rhs.
                     let k = branch;
-                    branch += 1;
                     let (av, ai, rhs) = match kind {
                         Kind::V(s) => (C::ONE, C::ZERO, mode.source(&e.name, s)),
                         Kind::E { plus, minus, gain } => {
                             a.add(k, *plus, -gain);
                             a.add(k, *minus, *gain);
                             (C::ONE, C::ZERO, C::ZERO)
-                        }
-                        Kind::C(c) => {
-                            let (rate, history) = mode.companion(*c, |x| e.voltage(x), |x| x[k]);
-                            (-rate, C::ONE, history)
                         }
                         Kind::L(l) => {
                             let (rate, history) = mode.companion(*l, |x| x[k], |x| e.voltage(x));
@@ -265,7 +350,13 @@ impl<'a> Solver<'a> {
             a.rhs(p, -offset);
             a.rhs(n, offset);
         }
-        a.solve(&self.labels)
+        for cap in &self.capacitors {
+            cap.stamp(a, mode);
+        }
+        for charge in &self.charges {
+            charge.stamp(a, mode, guess)?;
+        }
+        Ok(())
     }
 
     pub fn solve(&self, mode: Mode<'_>, seed: &[C]) -> Result<Vec<C>, String> {
@@ -312,6 +403,11 @@ impl<'a> Solver<'a> {
                         converged &= b.consistent(&d, &x, &next)
                     }
                 }
+                if let Mode::Time(_, history) = mode {
+                    for charge in &self.charges {
+                        converged &= charge.consistent(history, &x, &next)?;
+                    }
+                }
                 for &(e, k) in &self.amps {
                     let Kind::A {
                         high, low, model, ..
@@ -344,11 +440,12 @@ impl<'a> Solver<'a> {
     }
 
     pub fn currents(&self, mode: Mode<'_>, x: &[C]) -> Result<Vec<C>, String> {
-        let mut branch = self.circuit.nodes.len();
-        self.circuit
+        let mut currents = self
+            .circuit
             .elements
             .iter()
-            .map(|e| {
+            .zip(&self.branches)
+            .map(|(e, &branch)| {
                 let current = match &e.kind {
                     Kind::I(s) => mode.source(&e.name, s),
                     Kind::R(r) => e.voltage(x) / *r,
@@ -359,22 +456,27 @@ impl<'a> Solver<'a> {
                             C::from(e.flows(x)?.0.current())
                         }
                     }
-                    Kind::A { .. } => {
-                        let current = x[branch];
-                        branch += 3;
-                        current
-                    }
-                    _ => {
-                        let current = x[branch];
-                        branch += 1;
-                        current
-                    }
+                    _ => x[branch],
                 };
                 if !current.is_finite() {
                     return Err(format!("invalid current in {}", e.name));
                 }
                 Ok(current)
             })
-            .collect()
+            .collect::<Result<Vec<_>, _>>()?;
+        let fixed = self.capacitors.iter().map(|c| (c.drain_owner, c.branch));
+        let nonlinear = self.charges.iter().map(|q| (q.report, q.branch));
+        for (owner, branch) in fixed.chain(nonlinear) {
+            if let Some(i) = owner {
+                currents[i] += x[branch];
+                if !currents[i].is_finite() {
+                    return Err(format!(
+                        "invalid current in {}",
+                        self.circuit.elements[i].name
+                    ));
+                }
+            }
+        }
+        Ok(currents)
     }
 }

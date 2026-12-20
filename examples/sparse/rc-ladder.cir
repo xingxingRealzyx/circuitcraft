@@ -1,0 +1,53 @@
+256-stage unbuffered RC ladder
+VIN in 0 DC 1 AC 1
+Xladder in out rc256
+
+.subckt rc1 a b
+R1 a b 10
+C1 b 0 1n
+.ends rc1
+
+.subckt rc2 a b
+Xleft a mid rc1
+Xright mid b rc1
+.ends rc2
+
+.subckt rc4 a b
+Xleft a mid rc2
+Xright mid b rc2
+.ends rc4
+
+.subckt rc8 a b
+Xleft a mid rc4
+Xright mid b rc4
+.ends rc8
+
+.subckt rc16 a b
+Xleft a mid rc8
+Xright mid b rc8
+.ends rc16
+
+.subckt rc32 a b
+Xleft a mid rc16
+Xright mid b rc16
+.ends rc32
+
+.subckt rc64 a b
+Xleft a mid rc32
+Xright mid b rc32
+.ends rc64
+
+.subckt rc128 a b
+Xleft a mid rc64
+Xright mid b rc64
+.ends rc128
+
+.subckt rc256 a b
+Xleft a mid rc128
+Xright mid b rc128
+.ends rc256
+
+.op
+.dc VIN 0 1 0.25
+.ac dec 4 100 1meg
+.end

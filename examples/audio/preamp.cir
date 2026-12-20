@@ -1,0 +1,11 @@
+Audio preamp - illustrative non-inverting stage, 20 Hz to 22.05 kHz
+VDD rail 0 5
+VIN signal 0 DC 1 AC 1
+RS signal plus 2k
+RF out minus 10k
+RG minus 0 10k
+A1 out plus minus rail 0 audio
+.model audio OPAMP(AOL=100k GBW=10meg ROUT=0 EN=4n IN=0.8p FCORNER=100)
+.op
+.noise V(out) VIN dec 40 20 22050
+.end

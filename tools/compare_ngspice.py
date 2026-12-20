@@ -16,13 +16,20 @@ ROOT = Path(__file__).resolve().parents[1]
 CASES = {
     "orion-reset": ("reset", {"tran": 2e-3, "ac": 1e-8}),
     "diode": ("out", {"op": 1e-6, "dc": 1e-6}),
+    "diode-recovery": ("out", {"op": 1e-6, "ac": 1e-6, "tran": 1e-5}),
     "mos-stage": ("out", {"op": 1e-6, "dc": 1e-6, "ac": 1e-6, "tran": 1e-4}),
+    "mos-overlap": ("out", {"op": 1e-6, "ac": 1e-6, "tran": 1e-4}),
+    "mos-junction": ("out", {"op": 1e-6, "ac": 1e-6, "tran": 1e-5}),
     "bjt-stage": ("out", {"op": 1e-5, "dc": 1e-5, "ac": 1e-5}),
+    "bjt-switch": ("out", {"op": 1e-5, "ac": 1e-4, "tran": 1e-5}),
     "pnp-stage": ("out", {"op": 1e-5, "dc": 1e-5, "ac": 1e-5, "tran": 2e-4}),
     "cmos": ("out", {"op": 1e-5, "dc": 1e-5}),
     "feedback": ("out", {"op": 1e-8, "ac": 1e-8, "tran": 1e-4}),
     "rlc": ("out", {"ac": 1e-8}),
 }
+# Limit the reference integrator near fast junction transitions. The native
+# solver reads the original deck and is sampled on its original output grid.
+REFERENCE_MAX_STEP_S = {case: 5e-12 for case in ("diode-recovery", "mos-junction", "bjt-switch")}
 
 
 def execute(args, cwd):
@@ -37,6 +44,9 @@ def reference(executable, path, node, kinds, work):
     deck = path.read_text(encoding="utf-8").strip().splitlines()
     if deck.pop().strip().lower() != ".end":
         raise ValueError(f"expected .end in {path}")
+    if path.stem in REFERENCE_MAX_STEP_S:
+        i, = [i for i, line in enumerate(deck) if line.lower().startswith(".tran ")]
+        deck[i] += f" 0 {REFERENCE_MAX_STEP_S[path.stem]}"
     deck += [".options reltol=1e-8 abstol=1e-14 vntol=1e-11", ".control", "set numdgt=17", "run"]
     for kind in kinds:
         deck += [f"setplot {kind}1", f"wrdata {kind}.txt v({node})"]
@@ -95,6 +105,7 @@ def compare(analysis, node, data):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ngspice", default="ngspice")
+    parser.add_argument("--matrix", choices=("auto", "dense", "sparse"), default="auto")
     parser.add_argument("--circuitcraft", default=str(ROOT / "target/release/circuitcraft"))
     args = parser.parse_args()
     ng = shutil.which(args.ngspice)
@@ -108,12 +119,18 @@ def main():
     if not version:
         parser.error("could not identify ngspice version")
     inputs = {}
+    matrices = {}
     checks = []
     for name, (node, limits) in CASES.items():
         path = ROOT / "examples" / f"{name}.cir"
         with tempfile.TemporaryDirectory() as tmp:
             work = Path(tmp)
-            result = json.loads(execute([solver, "solve", path], work))
+            result = json.loads(execute([solver, "solve", "--matrix", args.matrix, path], work))
+            matrix = result["matrix"]
+            automatic = "dense" if matrix["unknowns"] <= 256 else "sparse"
+            if matrix["backend"] != (automatic if args.matrix == "auto" else args.matrix):
+                raise ValueError(f"{path.name}: unexpected solver backend")
+            matrices[path.name] = matrix
             inputs[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
             if result["format"] != "circuitcraft.result/1" or result["input_sha256"] != inputs[path.name]:
                 raise ValueError("solver report and fixture differ")
@@ -123,9 +140,12 @@ def main():
                 count, error = compare(analysis, node, work / f"{kind}.txt")
                 checks.append(dict(example=path.name, kind=kind, node=node, samples=count,
                                    max_abs_error_v=error, limit_v=limit, passed=error <= limit))
+                if kind == "tran" and name in REFERENCE_MAX_STEP_S:
+                    checks[-1]["reference_max_step_s"] = REFERENCE_MAX_STEP_S[name]
     report = {
         "solver": execute([solver, "--version"], ROOT).strip(),
         "reference": version.group(0),
+        "matrices": matrices,
         "inputs_sha256": inputs,
         "checks": checks,
     }

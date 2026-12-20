@@ -9,9 +9,11 @@ pub mod study;
 mod subckt;
 
 use circuit::{Analysis, Circuit, Kind};
+pub use matrix::{Backend, DENSE_LIMIT, MAX_UNKNOWNS, MatrixInfo};
 use num_complex::Complex64 as C;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+pub use solver::noise::{NoiseContribution, NoiseSpectrum};
 use solver::{Mode, Solver, StepControl};
 use std::collections::BTreeMap;
 
@@ -23,6 +25,7 @@ pub struct Report {
     pub version: &'static str,
     pub title: String,
     pub input_sha256: String,
+    pub matrix: MatrixInfo,
     pub temperature_c: f64,
     pub analyses: Vec<AnalysisResult>,
 }
@@ -30,6 +33,7 @@ pub struct Report {
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum AnalysisResult {
+    Noise(Box<NoiseSpectrum>),
     Op {
         #[serde(flatten)]
         data: Traces<f64>,
@@ -110,6 +114,10 @@ impl Run<'_> {
     }
 
     fn analyze(&mut self, analysis: &Analysis) -> Result<AnalysisResult, String> {
+        self.solver.check_returns(matches!(
+            analysis,
+            Analysis::Ac { .. } | Analysis::Noise { .. }
+        ))?;
         let circuit = self.solver.circuit;
         match *analysis {
             Analysis::Op => {
@@ -152,6 +160,23 @@ impl Run<'_> {
                     values,
                     data,
                 })
+            }
+            Analysis::Noise {
+                probe,
+                scale,
+                count,
+                start,
+                stop,
+            } => {
+                let frequency_hz = axis::noise_frequencies(scale, count, start, stop)?;
+                self.reserve(frequency_hz.len())?;
+                let bias = if self.solver.needs_ac_bias() {
+                    self.bias()?
+                } else {
+                    self.solver.initial()
+                };
+                let noise = self.solver.noise(probe, &bias, frequency_hz)?;
+                Ok(AnalysisResult::Noise(Box::new(noise)))
             }
             Analysis::Ac {
                 scale,
@@ -219,6 +244,7 @@ fn parse_deck(netlist: &str) -> Result<Circuit, String> {
 pub struct Check {
     pub format: &'static str,
     pub input_sha256: String,
+    pub matrix: MatrixInfo,
     pub nodes: usize,
     pub elements: usize,
     pub samples: usize,
@@ -226,19 +252,25 @@ pub struct Check {
 
 /// Validate syntax, hierarchy and resource limits without solving a bias point.
 pub fn check(netlist: &str) -> Result<Check, String> {
+    check_with_backend(netlist, Backend::Auto)
+}
+
+/// Preflight against a specific solver's matrix budget.
+pub fn check_with_backend(netlist: &str, backend: Backend) -> Result<Check, String> {
     let c = parse_deck(netlist)?;
-    let samples = check_circuit(&c)?;
+    let (samples, matrix) = check_circuit(&c, backend)?;
     Ok(Check {
         format: "circuitcraft.check/1",
         input_sha256: format!("{:x}", Sha256::digest(netlist.as_bytes())),
+        matrix,
         nodes: c.nodes.len(),
         elements: c.elements.len(),
         samples,
     })
 }
 
-fn check_circuit(c: &Circuit) -> Result<usize, String> {
-    Solver::new(c)?;
+fn check_circuit(c: &Circuit, backend: Backend) -> Result<(usize, MatrixInfo), String> {
+    let matrix = Solver::new(c, backend)?.matrix;
     let mut samples = 0;
     for analysis in &c.analyses {
         samples += match *analysis {
@@ -246,6 +278,13 @@ fn check_circuit(c: &Circuit) -> Result<usize, String> {
             Analysis::Dc {
                 start, stop, step, ..
             } => axis::sweep(start, stop, step)?.len(),
+            Analysis::Noise {
+                scale,
+                count,
+                start,
+                stop,
+                ..
+            } => axis::noise_frequencies(scale, count, start, stop)?.len(),
             Analysis::Ac {
                 scale,
                 count,
@@ -258,7 +297,7 @@ fn check_circuit(c: &Circuit) -> Result<usize, String> {
             return Err("report exceeds sample budget".into());
         }
     }
-    Ok(samples)
+    Ok((samples, matrix))
 }
 
 fn budget(c: &Circuit) -> usize {
@@ -267,13 +306,22 @@ fn budget(c: &Circuit) -> usize {
 
 /// Run all directives or return a diagnostic. Failed runs never return partial data.
 pub fn solve(netlist: &str) -> Result<Report, String> {
-    let c = parse_deck(netlist)?;
-    let analyses = analyze(&c, &mut StepControl::new())?;
-    Ok(report(&c, netlist, analyses))
+    solve_with_backend(netlist, Backend::Auto)
 }
 
-fn analyze(c: &Circuit, control: &mut StepControl) -> Result<Vec<AnalysisResult>, String> {
-    let solver = Solver::new(c)?;
+/// Solve the original bytes without rewriting the netlist or its digest.
+pub fn solve_with_backend(netlist: &str, backend: Backend) -> Result<Report, String> {
+    let c = parse_deck(netlist)?;
+    let (analyses, matrix) = analyze(&c, &mut StepControl::new(), backend)?;
+    Ok(report(&c, netlist, analyses, matrix))
+}
+
+fn analyze(
+    c: &Circuit,
+    control: &mut StepControl,
+    backend: Backend,
+) -> Result<(Vec<AnalysisResult>, MatrixInfo), String> {
+    let solver = Solver::new(c, backend)?;
     let mut run = Run {
         solver,
         op: None,
@@ -287,16 +335,17 @@ fn analyze(c: &Circuit, control: &mut StepControl) -> Result<Vec<AnalysisResult>
                 .map_err(|s| format!("analysis {}: {s}", i + 1))?,
         );
     }
-    Ok(analyses)
+    Ok((analyses, run.solver.matrix))
 }
 
-fn report(c: &Circuit, netlist: &str, analyses: Vec<AnalysisResult>) -> Report {
+fn report(c: &Circuit, netlist: &str, analyses: Vec<AnalysisResult>, matrix: MatrixInfo) -> Report {
     Report {
         format: "circuitcraft.result/1",
         version: env!("CARGO_PKG_VERSION"),
         title: c.title.clone(),
         input_sha256: format!("{:x}", Sha256::digest(netlist.as_bytes())),
         temperature_c: solver::TEMP_C,
+        matrix,
         analyses,
     }
 }

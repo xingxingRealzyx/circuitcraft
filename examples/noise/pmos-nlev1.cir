@@ -1,0 +1,8 @@
+PMOS flicker noise with gate-area scaling
+VD supply 0 5
+VIN gate 0 DC 3 AC 1
+RL out 0 10k
+M1 out gate supply supply demo W=10u L=2u
+.model demo PMOS(LEVEL=1 VTO=-1 KP=100u TOX=10n NLEV=1 KF=3e-30 AF=1.1)
+.noise V(out) VIN dec 20 1 100k
+.end

@@ -1,4 +1,4 @@
-use circuitcraft::{AnalysisResult::*, check, solve};
+use circuitcraft::{AnalysisResult::*, Backend, check, check_with_backend, solve};
 use num_complex::Complex64 as C;
 
 fn close(a: f64, b: f64, tol: f64) {
@@ -174,11 +174,13 @@ fn validation_counts_flattened_samples_and_accounts_for_internal_states() {
     let amps = (0..85)
         .map(|k| format!("A{k} a{k} v 0 v 0 d\n"))
         .collect::<String>();
+    let deck = format!("bound\nVhi v 0 1\n.model d OPAMP\n{amps}.op\n.end");
+    let matrix = check(&deck).unwrap().matrix;
+    assert_eq!(matrix.unknowns, 3 + 85 * 4);
+    assert_eq!(matrix.backend, Backend::Sparse);
     assert!(
-        check(&format!(
-            "bound\nVhi v 0 1\n.model d OPAMP\n{amps}.op\n.end"
-        ))
-        .unwrap_err()
-        .contains("256")
+        check_with_backend(&deck, Backend::Dense)
+            .unwrap_err()
+            .contains("256")
     );
 }

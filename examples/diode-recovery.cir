@@ -1,0 +1,9 @@
+Diode reverse recovery under a pulsed drive, illustrative parameters only
+VIN input 0 DC 1 AC 1 PWL(0 1 20n 1 24n -1 100n -1 104n 1 160n 1)
+R1 input out 470
+D1 out 0 sample
+.model sample D(IS=1p N=1.2 CJO=5p VJ=0.8 M=0.4 FC=0.5 TT=8n)
+.op
+.ac dec 10 100k 1g
+.tran 200p 160n
+.end

@@ -26,6 +26,10 @@ impl Flow {
     pub(super) fn differential(&self, x: &[C]) -> C {
         self.terms.iter().map(|&(d, g)| d.v(x) * g).sum()
     }
+    /// First derivative of the MOS channel flow is with respect to Vgs.
+    pub(super) fn transconductance(&self) -> f64 {
+        self.terms[0].1
+    }
     pub(super) fn current(&self) -> f64 {
         self.value
     }
@@ -109,7 +113,7 @@ impl Element {
                     None,
                 )
             }
-            Kind::M { gate, model } => (model.drain(p, gate, n, x), None),
+            Kind::M { gate, model, .. } => (model.drain(p, gate, n, x), None),
             Kind::Q { base, model } => {
                 let (c, b) = model.flows(p, base, n, x)?;
                 (c, Some(b))

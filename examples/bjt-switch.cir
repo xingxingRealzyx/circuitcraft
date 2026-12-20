@@ -1,0 +1,11 @@
+NPN switching from forward active through saturation and cutoff
+VD supply 0 2.5
+VIN input 0 DC 0.69 AC 1 PWL(0 0.69 10n 0.69 20n 1.65 100n 1.65 110n 0 220n 0 230n 0.69 400n 0.69)
+RB input base 4.7k
+RC supply out 2.2k
+Q1 out base 0 sample
+.model sample NPN(IS=1f BF=100 BR=2 CJE=3p VJE=0.8 MJE=0.4 CJC=1.5p VJC=0.7 MJC=0.3 FC=0.5 TF=0.7n TR=5n)
+.op
+.ac dec 10 100k 1g
+.tran 500p 400n
+.end

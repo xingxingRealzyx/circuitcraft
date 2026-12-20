@@ -43,7 +43,7 @@ pub(crate) fn parse(text: &str) -> Parsed<Circuit> {
         let key = name.to_ascii_lowercase();
         match key.as_str() {
             ".end" if words.len() == 1 => ended = true,
-            ".op" | ".tran" | ".ac" | ".dc" => directives.push((line, words)),
+            ".op" | ".tran" | ".ac" | ".dc" | ".noise" => directives.push((line, words)),
             ".model" => {
                 let (model, data) = parse_model(&words[1..]).map_err(at)?;
                 if models.insert(model.clone(), data).is_some() {
@@ -92,7 +92,8 @@ pub(crate) fn parse(text: &str) -> Parsed<Circuit> {
         });
     }
     for (line, words) in directives {
-        let a = analysis(&words, &names, &c.elements).map_err(|e| format!("line {line}: {e}"))?;
+        let a = analysis(&words, &names, &c.elements, &nodes)
+            .map_err(|e| format!("line {line}: {e}"))?;
         c.analyses.push(a);
     }
     Ok(c)
@@ -237,10 +238,26 @@ fn source(mut args: &[&str]) -> Parsed<Source> {
     Ok(src)
 }
 
+fn frequency_args(args: &[&str]) -> Parsed<(Scale, usize, f64, f64)> {
+    let [mode, count, start, stop] = args else {
+        return Err("expected lin|dec count start stop".into());
+    };
+    let scale = match mode.to_ascii_lowercase().as_str() {
+        "lin" => Scale::Lin,
+        "dec" => Scale::Dec,
+        _ => return Err("expected frequency scale lin or dec".into()),
+    };
+    let count = count
+        .parse()
+        .map_err(|_| "expected integer frequency count")?;
+    Ok((scale, count, positive(start)?, positive(stop)?))
+}
+
 fn analysis(
     words: &[&str],
     names: &HashMap<String, usize>,
     elements: &[Element],
+    nodes: &HashMap<String, usize>,
 ) -> Parsed<Analysis> {
     match (words[0].to_ascii_lowercase().as_str(), &words[1..]) {
         (".op", []) => Ok(Analysis::Op),
@@ -263,18 +280,52 @@ fn analysis(
                 step: number(step)?,
             })
         }
-        (".ac", [mode, count, start, stop]) => {
-            let scale = match mode.to_ascii_lowercase().as_str() {
-                "lin" => Scale::Lin,
-                "dec" => Scale::Dec,
-                _ => return Err("expected AC lin or dec".into()),
-            };
-            let count = count.parse().map_err(|_| "expected integer AC count")?;
+        (".ac", args) => {
+            let (scale, count, start, stop) = frequency_args(args)?;
             Ok(Analysis::Ac {
                 scale,
                 count,
-                start: positive(start)?,
-                stop: positive(stop)?,
+                start,
+                stop,
+            })
+        }
+        (".noise", [v, "(", args @ ..]) if v.eq_ignore_ascii_case("v") => {
+            let (out, reference, name, freq) = match args {
+                [out, ")", name, freq @ ..] => (*out, "0", *name, freq),
+                [out, ",", reference, ")", name, freq @ ..] => (*out, *reference, *name, freq),
+                _ => {
+                    return Err(
+                        "expected .noise V(out[,ref]) source lin|dec count start stop".into(),
+                    );
+                }
+            };
+            let node = |s: &str| {
+                nodes
+                    .get(&s.to_ascii_lowercase())
+                    .copied()
+                    .ok_or_else(|| format!("unknown noise output node {s}"))
+            };
+            let source = *names
+                .get(&name.to_ascii_lowercase())
+                .ok_or_else(|| format!("unknown noise input source {name}"))?;
+            if !matches!(elements[source].kind, Kind::V(_) | Kind::I(_)) {
+                return Err(format!("{name} is not an independent noise input source"));
+            }
+            let probe = NoiseProbe {
+                output: node(out)?,
+                reference: node(reference)?,
+                source,
+            };
+            if probe.output == probe.reference {
+                return Err("noise output requires two distinct nodes".into());
+            }
+            let (scale, count, start, stop) = frequency_args(freq)?;
+            Ok(Analysis::Noise {
+                probe,
+                scale,
+                count,
+                start,
+                stop,
             })
         }
         _ => Err(format!("invalid arguments for {}", words[0])),

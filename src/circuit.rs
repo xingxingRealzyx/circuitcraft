@@ -29,6 +29,9 @@ pub(crate) enum Kind {
     M {
         gate: usize,
         model: Mos,
+        // Instance capacitances in F. Bulk is tied to source.
+        cgs: f64,
+        cgd: f64,
     },
     Q {
         base: usize,
@@ -56,9 +59,45 @@ pub(crate) struct Source {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub(crate) struct Flicker {
+    pub kf: f64,
+    pub af: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
 pub(crate) struct Diode {
+    pub flicker: Flicker,
     pub is: f64,
     pub n: f64,
+    pub junction: Junction,
+}
+
+/// Parameters for a single physical junction. Voltage is positive in forward bias.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Junction {
+    pub c0: f64,        // zero-bias depletion capacitance, F
+    pub potential: f64, // built-in potential, V
+    pub grading: f64,
+    pub fc: f64,      // fraction of potential at the continuation point
+    pub transit: f64, // ideal diffusion transit time, s
+}
+
+impl Default for Junction {
+    fn default() -> Self {
+        Self {
+            c0: 0.,
+            potential: 1.,
+            grading: 0.5,
+            fc: 0.5,
+            transit: 0.,
+        }
+    }
+}
+
+impl Junction {
+    pub(crate) fn enabled(self) -> bool {
+        self.c0 > 0. || self.transit > 0.
+    }
 }
 
 #[derive(Debug)]
@@ -76,10 +115,24 @@ pub(crate) enum Analysis {
         start: f64,
         stop: f64,
     },
+    Noise {
+        probe: NoiseProbe,
+        scale: Scale,
+        count: usize,
+        start: f64,
+        stop: f64,
+    },
     Tran {
         step: f64,
         stop: f64,
     },
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct NoiseProbe {
+    pub output: usize,
+    pub reference: usize,
+    pub source: usize,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -90,10 +143,14 @@ pub(crate) enum Scale {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Mos {
+    pub flicker: Flicker, // KF normalized by the instance geometry
+    pub nlev: u8,
     pub sign: f64,
     pub threshold: f64,
     pub beta: f64,
     pub lambda: f64,
+    pub cox_wl: f64,              // oxide capacitance over the full gate area, F
+    pub drain_junction: Junction, // source and bulk are the same terminal
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -107,6 +164,9 @@ pub(crate) struct Bipolar {
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct OpAmp {
+    pub en: f64,
+    pub input_noise: f64,
+    pub corner: f64,
     pub gain: f64,
     pub rout: f64,
     pub tau: f64,

@@ -1,0 +1,10 @@
+Common-emitter amplifier with emitter degeneration
+VD supply 0 5
+VIN input 0 DC 0.8 AC 1
+RB input base 4.7k
+RC supply out 2.2k
+RE emitter 0 330
+Q1 out base emitter demo
+.model demo NPN(IS=1e-15 BF=150 BR=2 NF=1 NR=1 KF=1e-15 AF=1.1)
+.noise V(out) VIN dec 20 1 100k
+.end

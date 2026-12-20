@@ -68,6 +68,30 @@ pub(crate) fn frequencies(
     }
 }
 
+/// Noise integration must include the specified upper limit, even for a
+/// fractional decade. Reject intervals too small to represent distinctly.
+pub(crate) fn noise_frequencies(
+    scale: Scale,
+    count: usize,
+    start: f64,
+    stop: f64,
+) -> Result<Vec<f64>, String> {
+    let mut axis = frequencies(scale, count, start, stop)?;
+    if axis.last() != Some(&stop) {
+        if matches!(scale, Scale::Lin) {
+            return Err(
+                "noise integration with distinct limits needs at least two linear points".into(),
+            );
+        }
+        check_count((axis.len() + 1) as f64)?;
+        axis.push(stop);
+    }
+    if axis.windows(2).any(|f| f[1] <= f[0] || !f[1].is_finite()) {
+        return Err("noise frequency points must be finite and strictly increasing".into());
+    }
+    Ok(axis)
+}
+
 pub(crate) fn times(circuit: &Circuit, step: f64, stop: f64) -> Result<Vec<f64>, String> {
     if step <= 0.0 || stop <= 0.0 {
         return Err("transient step and stop must be positive".into());

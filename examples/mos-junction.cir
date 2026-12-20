@@ -1,0 +1,9 @@
+Reverse-biased NMOS drain junction, channel held off
+VIN input 0 DC 3 AC 1 PWL(0 3 10n 3 20n 0.1 60n 0.1 70n 3 120n 3)
+R1 input out 2k
+M1 out 0 0 0 nf W=10u L=2u
+.model nf NMOS(LEVEL=1 VTO=1 KP=100u CBD=2p PB=0.8 MJ=0.5 FC=0.5)
+.op
+.ac dec 10 100k 1g
+.tran 200p 120n
+.end

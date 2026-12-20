@@ -1,0 +1,11 @@
+Differential bridge with shared source resistance
+VIN in 0 DC 0 AC 1
+RS in tap 200
+R1 tap a 1k
+R2 a 0 1k
+C1 a 0 2n
+R3 tap b 2k
+R4 b 0 1k
+C2 b 0 4n
+.noise V(a,b) VIN dec 20 10 1meg
+.end

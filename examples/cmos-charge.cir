@@ -1,0 +1,12 @@
+CMOS transition with channel charge, overlap and drain junctions
+VDD vdd 0 3.3
+VIN in 0 DC 0 PWL(0 0 1n 0 2n 3.3 5n 3.3 6n 0 9n 0)
+RG in gate 1k
+M1 out gate 0 0 nn W=10u L=1u AD=4p
+M2 out gate vdd vdd pp W=20u L=1u AD=8p
+CL out 0 50f
+.model nn NMOS(LEVEL=1 VTO=0.65 KP=100u LAMBDA=0.02 TOX=10n CGSO=0.3n CGDO=0.3n CJ=1m PB=0.8 MJ=0.5)
+.model pp PMOS(LEVEL=1 VTO=-0.65 KP=50u LAMBDA=0.02 TOX=10n CGSO=0.3n CGDO=0.3n CJ=1m PB=0.8 MJ=0.5)
+.op
+.tran 20p 9n
+.end

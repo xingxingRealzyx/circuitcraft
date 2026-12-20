@@ -1,6 +1,8 @@
 //! Parameter studies on a parsed circuit. A study varies independent R/L/C
 //! values, never text. Only the nominal waveform and one scalar per run survive.
-use crate::{AnalysisResult, Circuit, Kind, Report, Sha256, StepControl, Traces};
+use crate::{
+    AnalysisResult, Backend, Circuit, Kind, MatrixInfo, Report, Sha256, StepControl, Traces,
+};
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
 
@@ -64,6 +66,7 @@ pub struct Settings {
 pub struct Check {
     pub format: &'static str,
     pub input_sha256: String,
+    pub matrix: MatrixInfo,
     pub version: &'static str,
     pub runs: usize,
     pub samples: usize,
@@ -73,6 +76,7 @@ pub struct Check {
 pub struct StudyReport {
     pub format: &'static str,
     pub input_sha256: String,
+    pub matrix: MatrixInfo,
     pub target: String,
     pub study: Settings,
     pub nominal: Report,
@@ -135,6 +139,7 @@ impl Settings {
 
     fn read(&self, target: &str, analysis: &AnalysisResult) -> Result<f64, String> {
         match analysis {
+            AnalysisResult::Noise(_) => Err("noise studies are unsupported".into()),
             AnalysisResult::Op { data }
             | AnalysisResult::Dc { data, .. }
             | AnalysisResult::Tran { data, .. } => self.reduce(data, target, |v| *v),
@@ -238,7 +243,7 @@ struct Plan {
     check: Check,
 }
 
-fn plan(input: &str) -> Result<Plan, String> {
+fn plan(input: &str, backend: Backend) -> Result<Plan, String> {
     if input.len() > MAX_REQUEST_BYTES {
         return Err("study request exceeds 6 MiB".into());
     }
@@ -250,7 +255,10 @@ fn plan(input: &str) -> Result<Plan, String> {
     if circuit.analyses.len() != 1 {
         return Err("study requires exactly one analysis".into());
     }
-    let samples = crate::check_circuit(&circuit)?;
+    if matches!(circuit.analyses[0], crate::Analysis::Noise { .. }) {
+        return Err("noise studies are unsupported; use solve for .noise".into());
+    }
+    let (samples, matrix) = crate::check_circuit(&circuit, backend)?;
     let total = samples * (runs + 1);
     if total > MAX_SAMPLES
         || total > MAX_TRACE_VALUES / (circuit.nodes.len() + circuit.elements.len())
@@ -289,6 +297,7 @@ fn plan(input: &str) -> Result<Plan, String> {
         input_sha256: format!("{:x}", Sha256::digest(input.as_bytes())),
         version: env!("CARGO_PKG_VERSION"),
         runs,
+        matrix,
         samples,
     };
     Ok(Plan {
@@ -301,7 +310,11 @@ fn plan(input: &str) -> Result<Plan, String> {
 
 /// Validate the full JSON request, including element bindings and sample budgets.
 pub fn check(input: &str) -> Result<Check, String> {
-    Ok(plan(input)?.check)
+    check_with_backend(input, Backend::Auto)
+}
+
+pub fn check_with_backend(input: &str, backend: Backend) -> Result<Check, String> {
+    Ok(plan(input, backend)?.check)
 }
 
 // Counter-based stream. Each (row, column) is independent of traversal order.
@@ -353,19 +366,24 @@ fn summarize(rows: &[Row]) -> Result<Summary, String> {
 
 /// Return all rows or an error, never statistics over a silently reduced set.
 pub fn solve(input: &str) -> Result<StudyReport, String> {
+    solve_with_backend(input, Backend::Auto)
+}
+
+pub fn solve_with_backend(input: &str, backend: Backend) -> Result<StudyReport, String> {
     let Plan {
         mut circuit,
         request,
         parts,
         check,
-    } = plan(input)?;
+    } = plan(input, backend)?;
     let Settings {
         kind, seed, probe, ..
     } = request.study;
     let mut control = StepControl::for_study();
-    let analyses = crate::analyze(&circuit, &mut control).map_err(|e| format!("nominal: {e}"))?;
+    let (analyses, matrix) = crate::analyze(&circuit, &mut control, check.matrix.backend)
+        .map_err(|e| format!("nominal: {e}"))?;
     let metric = request.study.read(&request.target, &analyses[0])?;
-    let nominal = crate::report(&circuit, &request.netlist, analyses);
+    let nominal = crate::report(&circuit, &request.netlist, analyses, matrix);
     let mut rows = Vec::with_capacity(check.runs);
     for i in 0..check.runs {
         let mut values_si = Vec::with_capacity(parts.len());
@@ -388,8 +406,8 @@ pub fn solve(input: &str) -> Result<StudyReport, String> {
             }
             values_si.push(x);
         }
-        let value = crate::analyze(&circuit, &mut control)
-            .and_then(|a| request.study.read(&request.target, &a[0]))
+        let value = crate::analyze(&circuit, &mut control, matrix.backend)
+            .and_then(|(a, _)| request.study.read(&request.target, &a[0]))
             .map_err(|e| format!("study run {} {values_si:?}: {e}", i + 1))?;
         rows.push(Row {
             values_si,
@@ -404,6 +422,7 @@ pub fn solve(input: &str) -> Result<StudyReport, String> {
     Ok(StudyReport {
         format: "circuitcraft.study/1",
         input_sha256: check.input_sha256,
+        matrix,
         target: request.target,
         study: request.study,
         nominal,

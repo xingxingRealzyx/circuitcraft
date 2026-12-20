@@ -1,12 +1,12 @@
-use circuitcraft::study;
+use circuitcraft::{Backend, study};
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage: circuitcraft <solve|check> <file.cir|->\n       circuitcraft <study|check-study> <request.json|->\nWrites a result or validation JSON report to stdout.";
+const USAGE: &str = "Usage: circuitcraft <solve|check> [--matrix auto|dense|sparse] <file.cir|->\n       circuitcraft <study|check-study> [--matrix auto|dense|sparse] <request.json|->\nWrites a result or validation JSON report to stdout.";
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
-    let path = match args.as_slice() {
+    let (cmd, path, backend) = match args.as_slice() {
         [v] if v == "--version" || v == "-V" => {
             println!("circuitcraft {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
@@ -15,19 +15,31 @@ fn run() -> Result<(), String> {
             println!("{USAGE}");
             return Ok(());
         }
-        [cmd, path]
-            if cmd == "solve" || cmd == "check" || cmd == "study" || cmd == "check-study" =>
-        {
-            path
+        [cmd, path] => (cmd, path, Backend::Auto),
+        [cmd, flag, value, path] if flag == "--matrix" => {
+            let backend = match value.to_str() {
+                Some("auto") => Backend::Auto,
+                Some("dense") => Backend::Dense,
+                Some("sparse") => Backend::Sparse,
+                _ => return Err("invalid --matrix backend; expected auto, dense or sparse".into()),
+            };
+            (cmd, path, backend)
         }
         _ => return Err(USAGE.into()),
     };
+    if !matches!(
+        cmd.to_str(),
+        Some("solve" | "check" | "study" | "check-study")
+    ) || path == "--matrix"
+    {
+        return Err(USAGE.into());
+    }
     let input: Box<dyn Read> = if path == "-" {
         Box::new(io::stdin())
     } else {
         Box::new(std::fs::File::open(path).map_err(|e| format!("{path:?}: {e}"))?)
     };
-    let limit = if args[0] == "study" || args[0] == "check-study" {
+    let limit = if cmd == "study" || cmd == "check-study" {
         study::MAX_REQUEST_BYTES
     } else {
         circuitcraft::MAX_INPUT_BYTES
@@ -39,14 +51,20 @@ fn run() -> Result<(), String> {
         .map_err(|e| format!("reading input: {e}"))?;
 
     let mut out = io::BufWriter::new(io::stdout().lock());
-    if args[0] == "check-study" {
-        serde_json::to_writer(&mut out, &study::check(&request)?)
-    } else if args[0] == "study" {
-        serde_json::to_writer(&mut out, &study::solve(&request)?)
-    } else if args[0] == "check" {
-        serde_json::to_writer(&mut out, &circuitcraft::check(&request)?)
+    if cmd == "check-study" {
+        serde_json::to_writer(&mut out, &study::check_with_backend(&request, backend)?)
+    } else if cmd == "study" {
+        serde_json::to_writer(&mut out, &study::solve_with_backend(&request, backend)?)
+    } else if cmd == "check" {
+        serde_json::to_writer(
+            &mut out,
+            &circuitcraft::check_with_backend(&request, backend)?,
+        )
     } else {
-        serde_json::to_writer(&mut out, &circuitcraft::solve(&request)?)
+        serde_json::to_writer(
+            &mut out,
+            &circuitcraft::solve_with_backend(&request, backend)?,
+        )
     }
     .map_err(|e| e.to_string())?;
     writeln!(out)
