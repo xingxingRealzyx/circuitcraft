@@ -1,12 +1,28 @@
 # CircuitCraft
 
+[English](README.en.md) · [安装与校验](INSTALL.md) · [GitHub Releases](https://github.com/xingxingRealzyx/circuitcraft/releases) · [贡献指南](CONTRIBUTING.md)
+
 [GPL-3.0-only](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md) · [官网](https://pcbcraft.ai/) · [PCBCraft](https://github.com/xingxingRealzyx/pcbcraft-public) · [EMCraft](https://github.com/xingxingRealzyx/emcraft-public) · [ArrayCraft](https://github.com/xingxingRealzyx/arraycraft)
 
 独立的 Rust 电路求解库与命令行工具。0.6.0 支持一组明确的 SPICE 语法，可计算节点电压、支路电流、输出噪声及输入等效噪声。求解在本地完成。运行时无需 ngspice、PCBCraft 或 EMCraft。
 
+## 从源码验证复位电路
+
+使用 Git 和 Rust 1.88 或更高版本。本仓库的 `main` 是公开开发主线。首次构建会下载依赖，下面的示例无需访问私有器件库。Apple 芯片 Mac 可按[安装指南](INSTALL.md)使用公开预览包。
+
+```sh
+git clone https://github.com/xingxingRealzyx/circuitcraft.git
+cd circuitcraft
+cargo build --release --locked
+target/release/circuitcraft check examples/orion-reset.cir
+target/release/circuitcraft solve examples/orion-reset.cir > target/reset.json
+```
+
+在 `target/reset.json` 最后一项分析中查看 `voltages_v.RESET`，50 ms 末点约为 **3.27765 V**。这组数据用于验证理想 RC 电路，未包含芯片模型。
+
 ## 当前进展与后续计划
 
-**0.6.0 · 本地开发版**。可直接使用 Rust 库和 CLI，也可从 [PCBCraft 原理图](https://github.com/xingxingRealzyx/pcbcraft-public/blob/main/docs/circuit-simulation.md)运行，尚无独立图形工作台。
+**0.6.0 · 公开预览**。可直接使用 Rust 库和 CLI，也可从 [PCBCraft 原理图](https://github.com/xingxingRealzyx/pcbcraft-public/blob/main/docs/circuit-simulation.md)运行，尚无独立图形工作台。
 
 已支持工作点、直流扫描、交流扫频、瞬态分析、[层级子电路](docs/subcircuits.md)和基础有源模型。正值 RLC 可做[单参数扫描、容差角点及带种子的蒙特卡洛](docs/study.md)。在 ngspice 47 对照中，[自动选择](tests/ngspice-47.json)和[强制稀疏](tests/ngspice-47-sparse.json)分别通过 12 个样例的 33 项检查，每组覆盖 9,042 个采样点。
 
@@ -22,9 +38,9 @@
 - **P3 扩大求解规模。** 继续优化高连接度网络的稀疏填充，扩展噪声参数研究、有源器件参数研究、温漂与相关容差，评估独立图形工作台。
 - **P4 验证分发流程。** 检查独立 CLI 与 PCBCraft 随附求解器的版本兼容性、跨平台安装和升级回退。
 
-## 快速运行
+## 更多命令行示例
 
-使用 Rust 1.88 或更高版本，首次构建需要下载 Cargo.lock 锁定的依赖。
+以下命令从源码仓库根目录运行。
 
 ```sh
 cargo build --release --locked
