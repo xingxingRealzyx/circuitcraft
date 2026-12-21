@@ -1,10 +1,12 @@
 # CircuitCraft
 
+[GPL-3.0-only](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md) · [官网](https://pcbcraft.ai/) · [PCBCraft](https://github.com/xingxingRealzyx/pcbcraft-public) · [EMCraft](https://github.com/xingxingRealzyx/emcraft-public) · [ArrayCraft](https://github.com/xingxingRealzyx/arraycraft)
+
 独立的 Rust 电路求解库与命令行工具。0.6.0 支持一组明确的 SPICE 语法，可计算节点电压、支路电流、输出噪声及输入等效噪声。求解在本地完成。运行时无需 ngspice、PCBCraft 或 EMCraft。
 
 ## 当前进展与后续计划
 
-**0.6.0 · 本地开发版**。按[套件规划](https://github.com/xingxingRealzyx/pcbcraft-site#套件进展与发布计划)估计，面向正式版的功能完成度约 **55%**。可直接使用 Rust 库和 CLI，也可从 [PCBCraft 原理图](https://github.com/xingxingRealzyx/pcbcraft/blob/main/docs/circuit-simulation.md)运行，尚无独立图形工作台。
+**0.6.0 · 本地开发版**。可直接使用 Rust 库和 CLI，也可从 [PCBCraft 原理图](https://github.com/xingxingRealzyx/pcbcraft-public/blob/main/docs/circuit-simulation.md)运行，尚无独立图形工作台。
 
 已支持工作点、直流扫描、交流扫频、瞬态分析、[层级子电路](docs/subcircuits.md)和基础有源模型。正值 RLC 可做[单参数扫描、容差角点及带种子的蒙特卡洛](docs/study.md)。在 ngspice 47 对照中，[自动选择](tests/ngspice-47.json)和[强制稀疏](tests/ngspice-47-sparse.json)分别通过 12 个样例的 33 项检查，每组覆盖 9,042 个采样点。
 
@@ -151,3 +153,9 @@ python3 tools/benchmark_sparse.py --ngspice /path/to/ngspice
 交叠电容样例在栅极驱动端串入 10 kΩ 电阻，W = 10 µm、L = 2 µm。栅源、栅漏电容分别为 21 fF 和 10 fF。输出偏置为 2.9 V。驱动电压从 1.4 V 在 1 ns 内升至 1.6 V，此刻输出约为 2.698 V，4 ns 时约为 2.404 V。[交叠电容测试](tests/mos_overlap.rs)另用解析 RC 响应、恒斜率位移电流和独立电容支路核对算法。示例参数只用于数值验证，扫频范围不代表实际器件的适用带宽。
 
 Orion 算例仅取原理图 R5 = 10 kΩ 和 C9 = 1 µF。假设按键断开，CHIP_PU 不加载，电源从 0 V 在 100 µs 内线性升至 3.3 V。10 ms 时 RESET 约为 2.07991 V。该电路时间常数为 10 ms，芯片实际启动时刻还取决于输入阈值、负载和上电条件。对照数据仅说明这些网表和工况下的数值一致性。
+
+## 许可证
+
+Copyright © 2026 CircuitCraft contributors
+
+本项目自研代码采用 [GNU General Public License 第 3 版](LICENSE)，仅限此版本（SPDX `GPL-3.0-only`）。软件按现状提供，不附带任何担保。第三方依赖和素材保留各自的许可与署名，详见[第三方声明](THIRD_PARTY_NOTICES.md)。单独获取的器件库、厂商模型和外部数据集不在本项目的授权范围内。
