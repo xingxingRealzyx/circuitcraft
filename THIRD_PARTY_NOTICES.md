@@ -1,6 +1,6 @@
 # Third-party notices
 
-This is a source release. Build tools obtain dependency sources separately.
+The build obtains dependencies separately. The macOS preview contains compiled dependencies. SOURCE.txt in the preview identifies the corresponding source revision.
 The table includes every external Cargo package in Cargo.lock (including test and target-specific dependencies). Each package retains its own license terms. Identical texts share a file. If the package did not ship a top-level license file, the index includes an upstream notice or an applicable standard license text. Review the corresponding upstream sources before distributing a compiled product.
 
 [ngspice](https://ngspice.sourceforge.io/) is an external reference solver used in validation. Its source and binaries are not bundled here.

@@ -1,0 +1,61 @@
+# CircuitCraft
+
+[简体中文](README.md) · [Install](INSTALL.md) · [Contribute](CONTRIBUTING.md) · [Website](https://pcbcraft.ai/en/) · [Releases](https://github.com/xingxingRealzyx/circuitcraft/releases)
+
+CircuitCraft is a Rust library and command-line circuit solver. It reads a documented subset of SPICE and produces JSON reports for operating points, DC sweeps, small-signal AC, transients and noise. It runs locally without a separate SPICE engine, desktop application or component catalog.
+
+## Solve your first circuit
+
+For the Apple silicon preview, follow the [installation guide](INSTALL.md). To build the CLI from source on macOS or Linux, use Git and Rust 1.88 or newer with Cargo. The first build fetches the dependencies pinned in `Cargo.lock`.
+
+```sh
+git clone https://github.com/xingxingRealzyx/circuitcraft.git
+cd circuitcraft
+cargo build --release --locked
+target/release/circuitcraft solve - <<'NETLIST'
+Resistor divider
+V1 in 0 3.3
+R1 in out 10k
+R2 out 0 10k
+.op
+.end
+NETLIST
+```
+
+The first analysis contains `voltages_v.out` with one value of **1.65 V**. Current is positive into the first terminal, so the supply reports approximately −165 µA.
+
+## Inspect and run a transient
+
+```sh
+target/release/circuitcraft check examples/orion-reset.cir
+target/release/circuitcraft solve examples/orion-reset.cir > target/reset.json
+```
+
+The [reset fixture](examples/orion-reset.cir) charges 1 µF through 10 kΩ from a supply that ramps to 3.3 V in 100 µs. The last entry in `analyses` is a transient with 5,001 samples. The last point of `voltages_v.RESET` is approximately **3.27765 V at 50 ms**. The circuit omits chip loading and logic thresholds.
+
+`check` inspects structure, sizes and sample budgets. A valid input may still have a singular matrix or fail to converge during `solve`. The CLI accepts a filename or `-` for standard input. Failures return a nonzero exit code and a diagnostic on standard error.
+
+## Inputs and reports
+
+- Give the netlist a title on line one, use node `0` for ground and finish with `.end`. Use `1u` for 1 µF. Both `M` and `m` mean milli. Use `MEG` for a million.
+- Supported elements include passive RLC, independent sources, voltage-controlled voltage sources, diodes, level-1 MOSFETs, bipolar transistors, a single-pole op-amp and [hierarchical subcircuits](docs/subcircuits.md). Check [charge and switching models](docs/charge.md) before interpreting device waveforms. External model includes, arbitrary vendor syntax and control scripts are unsupported.
+- A `circuitcraft.result/1` report lists analyses in input order. The horizontal coordinates are `values` for DC, `frequency_hz` for AC and `time_s` for transients. AC samples are real/imaginary pairs. [Noise reports](docs/noise.md) include spectra and integrated contributions.
+- The [matrix backend](docs/matrix.md) selects dense solving up to 256 unknowns and sparse solving from 257 to 8,192. The unknown count includes internal device states.
+
+## Further examples
+
+| Goal | Input | Command after building |
+| --- | --- | --- |
+| Inspect audio noise | [Preamp](examples/audio/preamp.cir) | `target/release/circuitcraft solve examples/audio/preamp.cir > target/noise.json` |
+| Compare component tolerances | [Divider](examples/divider-study.json) | `target/release/circuitcraft study examples/divider-study.json > target/study.json` |
+| Exercise sparse solving | [256-stage ladder](examples/sparse/rc-ladder.cir) | `target/release/circuitcraft check examples/sparse/rc-ladder.cir` |
+
+For integration, call `circuitcraft::check` and `circuitcraft::solve` in Rust or use [PCBCraft schematic simulation](https://github.com/xingxingRealzyx/pcbcraft-public/blob/main/docs/circuit-simulation.md). CircuitCraft has no standalone GUI. The [parameter study guide](docs/study.md), [sparse benchmarks](docs/sparse-benchmark.md) and [noise comparisons](docs/noise-reference.md) describe the numerical checks and limits. The ngspice comparison tools are optional.
+
+## Development and licensing
+
+The `main` branch of [this public repository](https://github.com/xingxingRealzyx/circuitcraft) is the development branch for CircuitCraft. See [Contributing](CONTRIBUTING.md) for test commands and the review process. Use a small, redistributable example in public reports. Keep private projects, restricted supplier data and credentials out of issues and pull requests.
+
+Original code is released under [GNU GPL version 3 only](LICENSE) (`GPL-3.0-only`), without warranty. Dependencies and third-party assets retain their own terms. See the [third-party notices](THIRD_PARTY_NOTICES.md). Separately obtained part libraries, models and datasets are outside this license.
+
+[PCBCraft](https://github.com/xingxingRealzyx/pcbcraft-public) · [EMCraft](https://github.com/xingxingRealzyx/emcraft-public) · [ArrayCraft](https://github.com/xingxingRealzyx/arraycraft)
