@@ -38,11 +38,30 @@ done
 | BJT 基极到集电极 | CJC = 0 | VJC = 0.75 | MJC = 0.33 | TR = 0 |
 | MOS 衬底与漏极之间 | CBD = 0 | PB = 0.8 | MJ = 0.5 | 未建模 |
 
-MOS 的 `CBD` 直接设定电容，显式零值也优先。省略时使用模型 `CJ`（F/m²）乘实例 `AD`（m²），两者默认 0。例子中 `CJ=1m AD=4p` 对应 4 fF，前者写在模型卡，后者写在实例行。衬底须与物理源极同网。源极和衬底间没有独立电压差，漏结电容始终连在物理漏极上。模型没有 MOS 体二极管的正向导通和钳位，不能用于预测续流能力。
+MOS 的 `CBD` 直接设定电容，显式零值也优先。省略时使用模型 `CJ`（F/m²）乘实例 `AD`（m²），两者默认 0。例子中 `CJ=1m AD=4p` 对应 4 fF，前者写在模型卡，后者写在实例行。衬底须与物理源极同网。源极和衬底间没有独立电压差，漏结电容始终连在物理漏极上。体二极管的导通和漏结电容可独立启用。
 
 结电压 v 统一按正偏为正。低于 FC × Vj 时，耗尽电容为 C₀ × (1 − v/Vj)⁻ᵐ，电荷取该函数从 0 到 v 的积分。高于分界点时，用分界点处电容的切线继续积分。电荷、电容和电容的一阶导数连续。扩散电荷取渡越时间乘指数输运电流，BJT 两个结分别使用正向和反向输运电流，不再除以 BF 或 BR。器件翻转时正确映射端口极性。渡越时间是模型参数，开关延迟还取决于驱动和外部电路。
 
 参数名称可对照 ngspice 的[二极管](https://nmg.gitlab.io/ngspice-manual/diodes/diodemodel_d/junctioncapacitanceparameters.html)、[BJT](https://nmg.gitlab.io/ngspice-manual/bjts/bjtmodels_npn_pnp/gummel-poonbjtparameters_incl_modelextensions.html)和 [MOS](https://nmg.gitlab.io/ngspice-manual/mosfets/mosfetmodels_nmos_pmos/ngspicelevel1,2,3and6parameters.html)手册。此处的 Ebers–Moll 模型未覆盖完整 Gummel–Poon 模型的高注入、偏压相关渡越时间及其他效应。
+
+## MOS 体二极管
+
+开发版源码在 LEVEL=1 的 NMOS 和 PMOS 中支持体二极管。可运行 `target/release/circuitcraft solve examples/mos-body-n.cir` 查看正向钳位，以及驱动翻转后结电容充放电时的漏极电流。
+
+| 项目 | 设定 |
+|---|---|
+| 沿用旧网表 | 模型卡省略 `IS` 和 `JS` 时关闭体二极管导通，保留原有沟道电流和电荷模型 |
+| 集中参数 | 模型卡 `IS` 为饱和电流，单位 A。`IS=0` 关闭该项 |
+| 面积参数 | 模型卡 `JS` 为电流密度，单位 A/m²。实例 `AD`、`AS` 为漏极、源极面积，单位 m²，默认 0。三个参数都为正时，漏结饱和电流取 `JS × AD`，优先于 `IS` |
+| 面积参数不完整 | 已写 `JS` 且三项中有零值时退回 `IS`，省略 `IS` 则取 10⁻¹⁴ A。四个参数均须非负 |
+
+面积选择与 [ngspice MOS1](https://github.com/ngspice/ngspice/blob/master/src/spicelib/devices/mos1/mos1load.c) 一致。衬底须接物理源极，所以源结两端等电位，`AS` 只参与面积模型选择。沟道反向时，体二极管仍接在原来的物理端口上。
+
+取 σ 为 NMOS 的 +1 或 PMOS 的 −1，正偏电压为 `vf = σ(Vs − Vd)`。设饱和电流为 Is，温度为 27 °C，热电压为 VT。流入漏极的体二极管电流为 `−σ Is [exp(vf/VT) − 1]`，小信号电导为 `Is exp(vf/VT)/VT`。报告中的漏极电流还包含沟道和对应的位移电流。迭代限幅只作用于求解过程，最终方程没有额外的并联漏电电导。反偏时保留完整指数式，与参考求解器的微小漏电近似可能有差异。
+
+[NMOS](../examples/mos-body-n.cir) 使用 `IS=2p CBD=20p`。[PMOS](../examples/mos-body-p.cir) 使用 `JS=5m CJ=0.05` 和 `AD=400p AS=300p`，对应同样的 2 pA 和 20 pF。两例栅源短接，通过 100 Ω 将漏极分别拉向低于和高于源极 1 V 的电位。工作点 Vds 分别为 −0.556598 V、+0.556598 V，漏极电流分别为 −4.43402 mA、+4.43402 mA。
+
+[解析测试](../tests/mos_body.rs)覆盖正反偏、反向沟道与体二极管同时导通、交流导纳、瞬态位移电流、启动收敛和噪声传递。[ngspice 47 对照](../tests/ngspice-47.json)以独立的零伏串联电源测漏极电流，两例共 2,496 个电压和电流采样值，最大绝对差分别为 0.313 µV 以内和 3.128 nA 以内。这里没有建模体二极管的扩散储荷与反向恢复、击穿、串联电阻和自热。示例不用于评估功率器件的续流额定值或开关损耗。
 
 ## MOS 沟道和交叠电容
 

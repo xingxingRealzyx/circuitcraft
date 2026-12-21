@@ -39,6 +39,7 @@ The [reset fixture](examples/orion-reset.cir) charges 1 µF through 10 kΩ from 
 
 - Give the netlist a title on line one, use node `0` for ground and finish with `.end`. Use `1u` for 1 µF. Both `M` and `m` mean milli. Use `MEG` for a million.
 - Supported elements include passive RLC, independent sources, voltage-controlled voltage sources, diodes, level-1 MOSFETs, bipolar transistors, a single-pole op-amp and [hierarchical subcircuits](docs/subcircuits.md). Check [charge and switching models](docs/charge.md) before interpreting device waveforms. External model includes, arbitrary vendor syntax and control scripts are unsupported.
+- The development source supports level-1 MOS body conduction with bulk tied to source. Specify `IS` in amperes, or `JS` in A/m² with positive `AD` and `AS` in m². Omit both model parameters to preserve the earlier behavior. The model omits body-diode reverse recovery and breakdown.
 - A `circuitcraft.result/1` report lists analyses in input order. The horizontal coordinates are `values` for DC, `frequency_hz` for AC and `time_s` for transients. AC samples are real/imaginary pairs. [Noise reports](docs/noise.md) include spectra and integrated contributions.
 - The [matrix backend](docs/matrix.md) selects dense solving up to 256 unknowns and sparse solving from 257 to 8,192. The unknown count includes internal device states.
 
@@ -46,6 +47,7 @@ The [reset fixture](examples/orion-reset.cir) charges 1 µF through 10 kΩ from 
 
 | Goal | Input | Command after building |
 | --- | --- | --- |
+| Check a body-diode clamp | [NMOS](examples/mos-body-n.cir) and [PMOS](examples/mos-body-p.cir) | `target/release/circuitcraft solve examples/mos-body-n.cir > target/clamp.json` |
 | Inspect audio noise | [Preamp](examples/audio/preamp.cir) | `target/release/circuitcraft solve examples/audio/preamp.cir > target/noise.json` |
 | Compare component tolerances | [Divider](examples/divider-study.json) | `target/release/circuitcraft study examples/divider-study.json > target/study.json` |
 | Exercise sparse solving | [256-stage ladder](examples/sparse/rc-ladder.cir) | `target/release/circuitcraft check examples/sparse/rc-ladder.cir` |

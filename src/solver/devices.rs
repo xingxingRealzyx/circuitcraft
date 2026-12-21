@@ -23,6 +23,17 @@ pub(super) struct Flow {
 }
 
 impl Flow {
+    /// `sign` is positive if forward bias drives current into the first pin.
+    /// The chain rule cancels the two polarity factors in the conductance.
+    fn diode(j: Diode, port: Drop, sign: f64, x: &[C]) -> Result<Self, String> {
+        let (i, g) = j.current_and_slope(sign * port.v(x).re)?;
+        Ok(Self {
+            port,
+            value: sign * i,
+            terms: [(port, g), (port, 0.)],
+        })
+    }
+
     pub(super) fn differential(&self, x: &[C]) -> C {
         self.terms.iter().map(|&(d, g)| d.v(x) * g).sum()
     }
@@ -101,19 +112,15 @@ impl Element {
     pub(super) fn flows(&self, x: &[C]) -> Result<(Flow, Option<Flow>), String> {
         let (p, n) = (self.p, self.n);
         Ok(match self.kind {
-            Kind::D(d) => {
-                let port = Drop(p, n);
-                let (value, g) = d.current_and_slope(port.v(x).re)?;
-                (
-                    Flow {
-                        port,
-                        value,
-                        terms: [(port, g), (port, 0.)],
-                    },
-                    None,
-                )
+            Kind::D(d) => (Flow::diode(d, Drop(p, n), 1., x)?, None),
+            Kind::M { gate, model, .. } => {
+                // Only the channel swaps source and drain. The bulk diode
+                // stays on the physical pins, with the same sign as Qdb.
+                let body = (model.body.is > 0.)
+                    .then(|| Flow::diode(model.body, Drop(p, n), -model.sign, x))
+                    .transpose()?;
+                (model.drain(p, gate, n, x), body)
             }
-            Kind::M { gate, model, .. } => (model.drain(p, gate, n, x), None),
             Kind::Q { base, model } => {
                 let (c, b) = model.flows(p, base, n, x)?;
                 (c, Some(b))
@@ -135,6 +142,9 @@ impl Element {
         };
         match self.kind {
             Kind::D(d) => limit(d, Drop(self.p, self.n), 1.),
+            Kind::M { model, .. } if model.body.is > 0. => {
+                limit(model.body, Drop(self.p, self.n), -model.sign)
+            }
             Kind::Q { base, model: m } => limit(m.forward, Drop(base, self.n), m.sign).min(limit(
                 m.reverse,
                 Drop(base, self.p),

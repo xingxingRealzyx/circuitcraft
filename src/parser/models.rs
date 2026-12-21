@@ -12,6 +12,7 @@ pub(crate) enum Model {
         tox: Option<f64>,
         // Bottom-wall capacitance density in F/m², if CBD was not supplied.
         cj: f64,
+        js: f64, // bulk saturation current density, A/m²
     },
     Q(Bipolar),
     A(OpAmp),
@@ -64,6 +65,7 @@ pub(crate) fn element(
                 cgbo,
                 tox,
                 cj,
+                js,
             } = get(id)?
             else {
                 return Err(format!("{name} requires NMOS or PMOS"));
@@ -71,7 +73,7 @@ pub(crate) fn element(
             if !bulk.eq_ignore_ascii_case(source) {
                 return Err("LEVEL=1 subset requires bulk tied to source".into());
             }
-            let params = parameters(tail, &["w", "l", "ad"])?;
+            let params = parameters(tail, &["w", "l", "ad", "as"])?;
             if (cgso > 0. || cgdo > 0. || cgbo > 0. || tox.is_some())
                 && !(params.contains_key("w") && params.contains_key("l"))
             {
@@ -105,11 +107,20 @@ pub(crate) fn element(
                 }
             }
             let ad = params.get("ad").copied().unwrap_or(0.);
-            if ad < 0. {
-                return Err(format!("{name} requires nonnegative AD"));
+            let source_area = params.get("as").copied().unwrap_or(0.);
+            if ad < 0. || source_area < 0. {
+                return Err(format!("{name} requires nonnegative AD and AS"));
+            }
+            // MOS1 falls back to the lumped IS unless BOTH areas are nonzero.
+            // The B-S junction itself is shorted by this subset's B=S constraint.
+            if js > 0. && ad > 0. && source_area > 0. {
+                model.body.is = js * ad;
+                if !model.body.is.is_finite() || model.body.is == 0. {
+                    return Err(format!("{name} JS*AD saturation current out of range"));
+                }
             }
             if cj > 0. && ad > 0. {
-                model.drain_junction.c0 = scaled_capacitance(name, "drain junction", cj, ad)?;
+                model.body.junction.c0 = scaled_capacitance(name, "drain junction", cj, ad)?;
             }
             return Ok((
                 p,
@@ -196,7 +207,7 @@ pub(crate) fn parse_model(args: &[&str]) -> Parsed<(String, Model)> {
         ],
         "nmos" | "pmos" => &[
             "level", "kp", "vto", "lambda", "cgso", "cgdo", "cgbo", "tox", "cbd", "cj", "pb", "mj",
-            "fc", "kf", "af", "nlev",
+            "fc", "kf", "af", "nlev", "is", "js",
         ],
         "opamp" => &["aol", "rout", "gbw", "en", "in", "fcorner"],
         _ => return Err(format!("unsupported model type {kind}")),
@@ -206,6 +217,7 @@ pub(crate) fn parse_model(args: &[&str]) -> Parsed<(String, Model)> {
     for (key, &value) in &params {
         let ok = match key.as_str() {
             "level" => value == 1.,
+            "is" | "js" if matches!(kind.as_str(), "nmos" | "pmos") => value >= 0.,
             "nlev" => matches!(value, 0. | 1. | 2.),
             "lambda" | "rout" | "cgso" | "cgdo" | "cgbo" | "cjo" | "tt" | "cje" | "cjc" | "tf"
             | "tr" | "cbd" | "cj" | "kf" | "en" | "in" | "fcorner" => value >= 0.,
@@ -276,18 +288,26 @@ pub(crate) fn parse_model(args: &[&str]) -> Parsed<(String, Model)> {
                     beta: get("kp", 2e-5),
                     lambda: get("lambda", 0.),
                     cox_wl: 0.,
-                    drain_junction: Junction {
-                        c0: get("cbd", 0.),
-                        potential: get("pb", 0.8),
-                        grading: get("mj", 0.5),
-                        fc,
-                        transit: 0.,
+                    body: Diode {
+                        // Preserve the channel-only DC law of legacy decks.
+                        // Explicit JS enables the MOS1 default lumped fallback.
+                        is: get("is", if params.contains_key("js") { 1e-14 } else { 0. }),
+                        n: 1.,
+                        flicker: Flicker { kf: 0., af: 1. },
+                        junction: Junction {
+                            c0: get("cbd", 0.),
+                            potential: get("pb", 0.8),
+                            grading: get("mj", 0.5),
+                            fc,
+                            transit: 0.,
+                        },
                     },
                 },
                 cgso: get("cgso", 0.),
                 cgdo: get("cgdo", 0.),
                 cgbo: get("cgbo", 0.),
                 tox: params.get("tox").copied(),
+                js: get("js", 0.),
                 // Explicit CBD (even zero) takes priority over CJ × AD.
                 cj: if params.contains_key("cbd") {
                     0.
@@ -351,7 +371,7 @@ M0 d g s s nf
             (d.junction, 1., 0.5),
             (q.forward.junction, 0.75, 0.33),
             (q.reverse.junction, 0.75, 0.33),
-            (m.drain_junction, 0.8, 0.5),
+            (m.body.junction, 0.8, 0.5),
         ] {
             assert!(!j.enabled());
             assert_eq!((j.potential, j.grading, j.fc), (v, grading, 0.5));
@@ -386,7 +406,7 @@ M5 d g s s z AD=3p
                 panic!()
             };
             assert!((model.cox_wl - gate).abs() < 1e-28);
-            assert!((model.drain_junction.c0 - drain).abs() < 1e-28);
+            assert!((model.body.junction.c0 - drain).abs() < 1e-28);
         }
     }
 

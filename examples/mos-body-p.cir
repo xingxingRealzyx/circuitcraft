@@ -1,0 +1,12 @@
+PMOS, non-ground source and area-dependent bulk junction
+VS rail 0 1.2
+VIN input rail DC 1 AC 1 PWL(0 1 10n 1 30n -1 60n -1 80n 1 100n 1)
+R1 input drive 100
+VSENSE drive out 0
+M1 out rail rail rail pf W=10u L=2u AD=400p AS=300p
+.model pf PMOS(LEVEL=1 VTO=-2 KP=100u IS=1f JS=5m CJ=0.05 PB=0.8 MJ=0.5 FC=0.5)
+.op
+.dc VIN -1 1 0.025
+.ac dec 10 100k 1g
+.tran 200p 100n
+.end

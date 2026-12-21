@@ -24,9 +24,11 @@ target/release/circuitcraft solve examples/orion-reset.cir > target/reset.json
 
 **0.6.0 · 公开预览**。可直接使用 Rust 库和 CLI，也可从 [PCBCraft 原理图](https://github.com/xingxingRealzyx/pcbcraft-public/blob/main/docs/circuit-simulation.md)运行，尚无独立图形工作台。
 
-已支持工作点、直流扫描、交流扫频、瞬态分析、[层级子电路](docs/subcircuits.md)和基础有源模型。正值 RLC 可做[单参数扫描、容差角点及带种子的蒙特卡洛](docs/study.md)。在 ngspice 47 对照中，[自动选择](tests/ngspice-47.json)和[强制稀疏](tests/ngspice-47-sparse.json)分别通过 12 个样例的 33 项检查，每组覆盖 9,042 个采样点。
+已支持工作点、直流扫描、交流扫频、瞬态分析、[层级子电路](docs/subcircuits.md)和基础有源模型。正值 RLC 可做[单参数扫描、容差角点及带种子的蒙特卡洛](docs/study.md)。
 
-本版新增[噪声分析](docs/noise.md)。用 [20 Hz 至 22.05 kHz 前置放大器](examples/audio/preamp.cir)可查看输出频谱、输入等效频谱、带内有效值和各器件的贡献。两套后端分别通过[8 个噪声网表对照](docs/noise-reference.md)，每套覆盖 748 个频点和 26 项独立噪声源积分。
+**开发版源码**新增 [MOS 体二极管](docs/charge.md#mos-体二极管)的正反偏、交流和瞬态分析。与 ngspice 47 对照时，[自动选择](tests/ngspice-47.json)和[强制稀疏](tests/ngspice-47-sparse.json)分别通过 14 个样例的 49 项检查，每组覆盖 11,538 个采样点。
+
+0.6.0 新增[噪声分析](docs/noise.md)。用 [20 Hz 至 22.05 kHz 前置放大器](examples/audio/preamp.cir)可查看输出频谱、输入等效频谱、带内有效值和各器件的贡献。两套后端分别通过[8 个噪声网表对照](docs/noise-reference.md)，每套覆盖 748 个频点和 26 项独立噪声源积分。
 
 自 0.4.0 起支持[半导体电荷与开关瞬态](docs/charge.md)，包括 MOS 沟道电荷、交叠电容和漏结电容、二极管反向恢复以及双极型晶体管的电荷存储。已有网表省略新增参数时继续使用原模型。
 
@@ -34,7 +36,7 @@ target/release/circuitcraft solve examples/orion-reset.cir > target/reset.json
 
 [Orion 复位示例](examples/orion-reset.cir)可核对理想 RC 波形，芯片启动和整板电源行为仍需对应器件模型及实测验证。
 
-- **P2 验证真实器件。** 优先用获准使用的器件模型验证子电路解析、引脚映射和波形，逐项扩展厂商 SPICE 语法。下一步需要验证 MOS 体二极管、弱反型和 BJT 高注入工况。
+- **P2 验证真实器件。** 优先用获准使用的器件模型验证子电路解析、引脚映射和波形，逐项扩展厂商 SPICE 语法。下一步需要核对实测的 MOS 体二极管压降与反向恢复，补充弱反型和 BJT 高注入模型。
 - **P3 扩大求解规模。** 继续优化高连接度网络的稀疏填充，扩展噪声参数研究、有源器件参数研究、温漂与相关容差，评估独立图形工作台。
 - **P4 验证分发流程。** 检查独立 CLI 与 PCBCraft 随附求解器的版本兼容性、跨平台安装和升级回退。
 
@@ -105,7 +107,8 @@ target/release/circuitcraft study examples/divider-study.json > target/divider.j
 
 这些基础模型采用 SI 单位，例子里的参数只用于验证算法。模型类型与引脚数量必须匹配。给出参数时写在括号内，不接受重复字段。
 
-- [共源放大器](examples/mos-stage.cir)与 [CMOS 反相器](examples/cmos.cir)使用 `.model ch NMOS(LEVEL=1 VTO=1 KP=1m LAMBDA=0.02)` 的静态平方律子集。只支持 LEVEL=1。VTO 默认为 0 V，增强型 PMOS 使用负阈值。KP 默认 20 µA/V²，LAMBDA 默认 0，省略 TOX 和交叠电容时 W 和 L 各默认 1，沟道电流只取决于其比值。处理截止、线性、饱和和反向沟道。未计衬底效应、体二极管导通与亚阈值电流。若起始全截止导致初次矩阵奇异，仅用临时沟道电导求初猜，最终解必须满足原电路。
+- [共源放大器](examples/mos-stage.cir)与 [CMOS 反相器](examples/cmos.cir)使用 `.model ch NMOS(LEVEL=1 VTO=1 KP=1m LAMBDA=0.02)` 的静态平方律子集。只支持 LEVEL=1。VTO 默认为 0 V，增强型 PMOS 使用负阈值。KP 默认 20 µA/V²，LAMBDA 默认 0，省略 TOX 和交叠电容时 W 和 L 各默认 1，沟道电流只取决于其比值。处理截止、线性、饱和和反向沟道。未计衬底效应与亚阈值电流。若起始全截止导致初次矩阵奇异，仅用临时沟道电导求初猜，最终解必须满足原电路。
+- [NMOS](examples/mos-body-n.cir) 与 [PMOS](examples/mos-body-p.cir) 的模型卡可用 `IS` 或 `JS` 启用[体二极管](docs/charge.md#mos-体二极管)。正向导通与反向漏电叠加在物理漏极电流上。省略两者时沿用旧网表行为。
 - [MOS 栅极交叠电容](examples/mos-overlap.cir)支持 NMOS 和 PMOS 的 `CGSO`、`CGDO`、`CGBO`。单位为 F/m，取非负值，默认 0。任一项非零时，实例须显式给出正值 W 和 L，单位为米。衬底与源极相接，未引入侧向扩散，因此栅源间总交叠电容为 `CGSO × W + CGBO × L`，栅漏间为 `CGDO × W`。电容固定在物理端口上，沟道反向时接线不变。
 - [CMOS 翻转](examples/cmos-charge.cir)使用显式 `TOX`、`W` 和 `L` 计算准静态长沟道反型电荷，采用 Ward–Dutton 线性分配。[漏结电容](examples/mos-junction.cir)使用 `CBD` 或 `CJ × AD`，支持 `PB`、`MJ` 和 `FC`。完整参数、极性与适用范围见[动态模型](docs/charge.md)。
 - [二极管反向恢复](examples/diode-recovery.cir)支持 `CJO`、`VJ`、`M`、`FC` 和 `TT`，正向储存的电荷会影响反向电流。
@@ -147,9 +150,9 @@ python3 tools/compare_noise.py --ngspice /path/to/ngspice
 python3 tools/benchmark_sparse.py --ngspice /path/to/ngspice
 ```
 
-下表为 0.6.0 在本机自动选择稠密求解时的对照结果。对照和规模基准使用 Python 3.9+ 标准库和本机 ngspice。脚本在临时目录运行仓库固定样例，输出包含网表摘要的 JSON。仓库不分发第三方求解器或厂商模型。
+下表为开发版源码在本机自动选择稠密求解时的对照结果。对照和规模基准使用 Python 3.9+ 标准库和本机 ngspice。脚本在临时目录运行仓库固定样例，输出包含网表摘要的 JSON。仓库不分发第三方求解器或厂商模型。
 
-| 样例 | 比较对象 | 对 ngspice 47 的最大电压绝对差 |
+| 样例 | 比较对象 | 对 ngspice 47 的最大绝对差 |
 |---|---|---:|
 | [Orion 复位](examples/orion-reset.cir) | 5,001 个瞬态采样点 | 6.86 µV |
 | [Orion 复位](examples/orion-reset.cir) | 31 个交流频点 | 4.48 × 10⁻¹⁶ V |
@@ -161,10 +164,11 @@ python3 tools/benchmark_sparse.py --ngspice /path/to/ngspice
 | [NPN](examples/bjt-stage.cir) 和 [PNP](examples/pnp-stage.cir) | 工作点、直流、交流及 PNP 瞬态 | 26.89 µV 以内 |
 | [二极管反向恢复](examples/diode-recovery.cir) | 工作点、41 个交流频点、801 个瞬态采样点 | 1.652 µV 以内 |
 | [MOS 漏结](examples/mos-junction.cir) | 工作点、41 个交流频点、601 个瞬态采样点 | 0.449 µV 以内 |
+| [NMOS](examples/mos-body-n.cir) 和 [PMOS](examples/mos-body-p.cir) 体二极管 | 每例工作点、81 个直流点、41 个交流频点、501 个瞬态点，分别核对输出电压和漏极电流 | 0.313 µV 和 3.128 nA 以内 |
 | [NPN 开关](examples/bjt-switch.cir) | 工作点、41 个交流频点、801 个瞬态采样点 | 交流 64.18 µV 以内，工作点和瞬态 3.626 µV 以内 |
 | [反馈子电路](examples/feedback.cir) | 工作点、交流、瞬态 | 13.61 µV 以内 |
 
-[对照结果](tests/ngspice-47.json)保留 33 项检查、9,042 个采样点的阈值和误差。瞬态将 ngspice 自适应采样线性插值到本工具时间轴上，交流比较复电压。三组新增的动态结样例将参考端最大步长限为 5 ps。启用 TOX 的沟道电荷采用[独立积分与端口电流回归](tests/mos_channel.rs)，未计入 ngspice 对照表。扩展 A 运放用[解析与等效电路测试](tests/devices.rs)独立验证。另有[独立解析测试](tests/numerics.rs)覆盖分压、基尔霍夫电流定律、谐振、二极管偏置及小信号、RC 和 RL 响应、异常电路等。
+[对照结果](tests/ngspice-47.json)保留 41 项电压检查和 8 项电流检查的阈值和误差。瞬态将 ngspice 自适应采样线性插值到本工具时间轴上，交流比较复电压和复电流。五组动态结样例将参考端最大步长限为 5 ps。启用 TOX 的沟道电荷采用[独立积分与端口电流回归](tests/mos_channel.rs)，未计入 ngspice 对照表。扩展 A 运放用[解析与等效电路测试](tests/devices.rs)独立验证。另有[独立解析测试](tests/numerics.rs)覆盖分压、基尔霍夫电流定律、谐振、二极管偏置及小信号、RC 和 RL 响应、异常电路等。
 
 交叠电容样例在栅极驱动端串入 10 kΩ 电阻，W = 10 µm、L = 2 µm。栅源、栅漏电容分别为 21 fF 和 10 fF。输出偏置为 2.9 V。驱动电压从 1.4 V 在 1 ns 内升至 1.6 V，此刻输出约为 2.698 V，4 ns 时约为 2.404 V。[交叠电容测试](tests/mos_overlap.rs)另用解析 RC 响应、恒斜率位移电流和独立电容支路核对算法。示例参数只用于数值验证，扫频范围不代表实际器件的适用带宽。
 

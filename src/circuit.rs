@@ -149,8 +149,8 @@ pub(crate) struct Mos {
     pub threshold: f64,
     pub beta: f64,
     pub lambda: f64,
-    pub cox_wl: f64,              // oxide capacitance over the full gate area, F
-    pub drain_junction: Junction, // source and bulk are the same terminal
+    pub cox_wl: f64, // oxide capacitance over the full gate area, F
+    pub body: Diode, // bulk tied to source; is=0 disables conduction only
 }
 
 #[derive(Debug, Clone, Copy)]

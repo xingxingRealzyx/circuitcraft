@@ -72,6 +72,8 @@ Rust 入口返回 `AnalysisResult::Noise`。CLI 在 `analyses` 中返回 `kind=n
 | NMOS、PMOS | `channel_thermal` 为 4kT·(2/3)·abs(gm)。`flicker` 见下表 |
 | OPAMP | 输入电压源 `voltage_white` 为 EN²，`voltage_flicker` 为 EN²·FCORNER/f。两个输入端的 `plus_current` 与 `minus_current` 分别为 IN² |
 
+启用 [MOS 体二极管](charge.md#mos-体二极管)后，直流偏置及小信号传递函数包含体二极管贡献。沟道热噪声和闪烁噪声仍使用沟道跨导与沟道电流。当前未另计体二极管散粒噪声，正向导通时可能低估总噪声。
+
 D、Q、M 的 KF 默认 0，AF 默认 1。MOS 的 KF 大于零时必须给出 TOX、W 与 L。Cox 是单位面积栅氧电容，按 3.9ε₀/TOX 计算。L 采用给定沟道长度，未计侧向扩散。不同 NLEV 对 KF 和 AF 的定义不同，导入模型时须核对来源。
 
 | MOS 参数 | 闪烁噪声电流功率谱密度 |

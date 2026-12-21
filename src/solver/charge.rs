@@ -7,7 +7,6 @@ use crate::circuit::Mos;
 
 enum Law<'a> {
     Junction(&'a Diode, f64),
-    DrainBulk(&'a Mos),
     Gate(&'a Mos),
     Drain(&'a Mos),
 }
@@ -75,8 +74,8 @@ impl<'a> Charge<'a> {
                 }
             }
             Kind::M { gate, model, .. } => {
-                if model.drain_junction.enabled() {
-                    add("db", p, n, n, Law::DrainBulk(model), true);
+                if model.body.junction.enabled() {
+                    add("db", p, n, n, Law::Junction(&model.body, -model.sign), true);
                 }
                 if model.cox_wl > 0. {
                     add("g", *gate, n, p, Law::Gate(model), false);
@@ -117,10 +116,6 @@ impl<'a> Charge<'a> {
             Law::Junction(d, sign) => {
                 let (q, c) = d.junction.charge_and_slope(sign * v, Some(*d))?;
                 [sign * q, c, 0.]
-            }
-            Law::DrainBulk(m) => {
-                let (q, c) = m.drain_junction.charge_and_slope(-m.sign * v, None)?;
-                [-m.sign * q, c, 0.]
             }
             Law::Gate(m) | Law::Drain(m) => {
                 let gate = matches!(self.law, Law::Gate(_));

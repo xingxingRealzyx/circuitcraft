@@ -26,6 +26,14 @@
       "unknowns": 5,
       "backend": "dense"
     },
+    "mos-body-n.cir": {
+      "unknowns": 7,
+      "backend": "dense"
+    },
+    "mos-body-p.cir": {
+      "unknowns": 9,
+      "backend": "dense"
+    },
     "bjt-stage.cir": {
       "unknowns": 8,
       "backend": "dense"
@@ -58,6 +66,8 @@
     "mos-stage.cir": "963dc8456500c90a9d9500b54b9afd892c1a40bd722690e9c1ccdaff9545af03",
     "mos-overlap.cir": "caa28f365b0c8412f37a112c655f3a3755588db3912cc33cccbe586684f99fa6",
     "mos-junction.cir": "4293c107c48273d5a6a35cfce91825579a32f65311d847b3a892f207df964766",
+    "mos-body-n.cir": "b4eb504a6d31010211b3a40e4f2f6782b252fab769bf320247c64720f2b5094e",
+    "mos-body-p.cir": "f124ccf18c0662717bca1a84fd53179f1d3a416e37131ae06fba5d574a9662da",
     "bjt-stage.cir": "e19cc1559456416f9a372cf235ab8a1c3d3dc8c017486167db049e28d2eea85e",
     "bjt-switch.cir": "27cfc7efd171ff86ecd07136b5e0ad03d2314c29c73cbef76b643d12b14584f9",
     "pnp-stage.cir": "4935163aa0e6a0544c847c376cebdd31c9d4909800f649e3677595d8a772b7d7",
@@ -218,6 +228,162 @@
       "samples": 601,
       "max_abs_error_v": 4.4897454465342435e-07,
       "limit_v": 1e-05,
+      "passed": true,
+      "reference_max_step_s": 5e-12
+    },
+    {
+      "example": "mos-body-n.cir",
+      "kind": "op",
+      "node": "out",
+      "samples": 1,
+      "max_abs_error_v": 1.7851278999447828e-07,
+      "limit_v": 1e-06,
+      "passed": true
+    },
+    {
+      "example": "mos-body-n.cir",
+      "kind": "op",
+      "current": "M1",
+      "probe": "VSENSE",
+      "samples": 1,
+      "max_abs_error_a": 1.7851278805852688e-09,
+      "limit_a": 1e-08,
+      "passed": true
+    },
+    {
+      "example": "mos-body-n.cir",
+      "kind": "dc",
+      "node": "out",
+      "samples": 81,
+      "max_abs_error_v": 1.7851278999447828e-07,
+      "limit_v": 1e-06,
+      "passed": true
+    },
+    {
+      "example": "mos-body-n.cir",
+      "kind": "dc",
+      "current": "M1",
+      "probe": "VSENSE",
+      "samples": 81,
+      "max_abs_error_a": 1.7851278805852688e-09,
+      "limit_a": 1e-08,
+      "passed": true
+    },
+    {
+      "example": "mos-body-n.cir",
+      "kind": "ac",
+      "node": "out",
+      "samples": 41,
+      "max_abs_error_v": 3.8638113709617334e-08,
+      "limit_v": 1e-06,
+      "passed": true
+    },
+    {
+      "example": "mos-body-n.cir",
+      "kind": "ac",
+      "current": "M1",
+      "probe": "VSENSE",
+      "samples": 41,
+      "max_abs_error_a": 3.8638113688800656e-10,
+      "limit_a": 1e-08,
+      "passed": true
+    },
+    {
+      "example": "mos-body-n.cir",
+      "kind": "tran",
+      "node": "out",
+      "samples": 501,
+      "max_abs_error_v": 3.1277158241138636e-07,
+      "limit_v": 1e-05,
+      "passed": true,
+      "reference_max_step_s": 5e-12
+    },
+    {
+      "example": "mos-body-n.cir",
+      "kind": "tran",
+      "current": "M1",
+      "probe": "VSENSE",
+      "samples": 501,
+      "max_abs_error_a": 3.1277158168106778e-09,
+      "limit_a": 1e-07,
+      "passed": true,
+      "reference_max_step_s": 5e-12
+    },
+    {
+      "example": "mos-body-p.cir",
+      "kind": "op",
+      "node": "out",
+      "samples": 1,
+      "max_abs_error_v": 1.7851279010550059e-07,
+      "limit_v": 1e-06,
+      "passed": true
+    },
+    {
+      "example": "mos-body-p.cir",
+      "kind": "op",
+      "current": "M1",
+      "probe": "VSENSE",
+      "samples": 1,
+      "max_abs_error_a": 1.7851278814526306e-09,
+      "limit_a": 1e-08,
+      "passed": true
+    },
+    {
+      "example": "mos-body-p.cir",
+      "kind": "dc",
+      "node": "out",
+      "samples": 81,
+      "max_abs_error_v": 1.785125789410813e-07,
+      "limit_v": 1e-06,
+      "passed": true
+    },
+    {
+      "example": "mos-body-p.cir",
+      "kind": "dc",
+      "current": "M1",
+      "probe": "VSENSE",
+      "samples": 81,
+      "max_abs_error_a": 1.7851257434059464e-09,
+      "limit_a": 1e-08,
+      "passed": true
+    },
+    {
+      "example": "mos-body-p.cir",
+      "kind": "ac",
+      "node": "out",
+      "samples": 41,
+      "max_abs_error_v": 3.8638113598595025e-08,
+      "limit_v": 1e-06,
+      "passed": true
+    },
+    {
+      "example": "mos-body-p.cir",
+      "kind": "ac",
+      "current": "M1",
+      "probe": "VSENSE",
+      "samples": 41,
+      "max_abs_error_a": 3.8638113515328303e-10,
+      "limit_a": 1e-08,
+      "passed": true
+    },
+    {
+      "example": "mos-body-p.cir",
+      "kind": "tran",
+      "node": "out",
+      "samples": 501,
+      "max_abs_error_v": 3.014836971182433e-07,
+      "limit_v": 1e-05,
+      "passed": true,
+      "reference_max_step_s": 5e-12
+    },
+    {
+      "example": "mos-body-p.cir",
+      "kind": "tran",
+      "current": "M1",
+      "probe": "VSENSE",
+      "samples": 501,
+      "max_abs_error_a": 3.014839002578318e-09,
+      "limit_a": 1e-07,
       "passed": true,
       "reference_max_step_s": 5e-12
     },

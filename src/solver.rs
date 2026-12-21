@@ -367,18 +367,20 @@ impl<'a> Solver<'a> {
             return self.linearize(mode, seed, false, false);
         }
         let mut x = seed.to_vec();
+        let mut allow_seed = true;
         for step in 0..MAX_ITERATIONS {
-            let next = match self.linearize(mode, &x, step == 0, false) {
-                Ok(next) => next,
+            let (next, seeded) = match self.linearize(mode, &x, step == 0, false) {
+                Ok(next) => (next, false),
                 Err(_)
-                    if step == 0
+                    if allow_seed
                         && self
                             .nonlinear
                             .iter()
                             .any(|e| matches!(e.kind, Kind::M { .. })) =>
                 {
-                    x = self.linearize(mode, &x, true, true)?;
-                    continue;
+                    // The temporary shunt may imply huge forward junction
+                    // voltages. Apply the normal limiter to that guess too.
+                    (self.linearize(mode, &x, true, true)?, true)
                 }
                 Err(e) => return Err(e),
             };
@@ -387,7 +389,12 @@ impl<'a> Solver<'a> {
                 .iter()
                 .map(|e| e.damping(&x, &next))
                 .fold(1., f64::min);
-            if damping == 1.0
+            // A damped seed may not yet turn on an unrelated floating
+            // channel. Only retry the shunt while the initial guess is
+            // limited. Never accept a shunted solution as convergence.
+            allow_seed = seeded && damping < 1.;
+            if !seeded
+                && damping == 1.0
                 && next
                     .iter()
                     .zip(&x)
@@ -450,11 +457,25 @@ impl<'a> Solver<'a> {
                     Kind::I(s) => mode.source(&e.name, s),
                     Kind::R(r) => e.voltage(x) / *r,
                     Kind::D(_) | Kind::M { .. } | Kind::Q { .. } => {
-                        if let Mode::Ac(_, bias) = mode {
-                            e.flows(bias)?.0.differential(x)
-                        } else {
-                            C::from(e.flows(x)?.0.current())
+                        let (bias, ac) = match mode {
+                            Mode::Ac(_, bias) => (bias, true),
+                            _ => (x, false),
+                        };
+                        let (main, extra) = e.flows(bias)?;
+                        let evaluate = |f: devices::Flow| {
+                            if ac {
+                                f.differential(x)
+                            } else {
+                                C::from(f.current())
+                            }
+                        };
+                        // Both MOS flows enter the drain. The BJT base
+                        // current, in contrast, is not a collector current.
+                        let mut total = evaluate(main);
+                        if let (Kind::M { .. }, Some(body)) = (&e.kind, extra) {
+                            total += evaluate(body);
                         }
+                        total
                     }
                     _ => x[branch],
                 };

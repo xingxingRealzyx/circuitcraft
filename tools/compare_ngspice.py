@@ -20,6 +20,8 @@ CASES = {
     "mos-stage": ("out", {"op": 1e-6, "dc": 1e-6, "ac": 1e-6, "tran": 1e-4}),
     "mos-overlap": ("out", {"op": 1e-6, "ac": 1e-6, "tran": 1e-4}),
     "mos-junction": ("out", {"op": 1e-6, "ac": 1e-6, "tran": 1e-5}),
+    "mos-body-n": ("out", {"op": 1e-6, "dc": 1e-6, "ac": 1e-6, "tran": 1e-5}),
+    "mos-body-p": ("out", {"op": 1e-6, "dc": 1e-6, "ac": 1e-6, "tran": 1e-5}),
     "bjt-stage": ("out", {"op": 1e-5, "dc": 1e-5, "ac": 1e-5}),
     "bjt-switch": ("out", {"op": 1e-5, "ac": 1e-4, "tran": 1e-5}),
     "pnp-stage": ("out", {"op": 1e-5, "dc": 1e-5, "ac": 1e-5, "tran": 2e-4}),
@@ -29,7 +31,15 @@ CASES = {
 }
 # Limit the reference integrator near fast junction transitions. The native
 # solver reads the original deck and is sampled on its original output grid.
-REFERENCE_MAX_STEP_S = {case: 5e-12 for case in ("diode-recovery", "mos-junction", "bjt-switch")}
+REFERENCE_MAX_STEP_S = {
+    case: 5e-12 for case in ("diode-recovery", "mos-junction", "bjt-switch", "mos-body-n", "mos-body-p")
+}
+# Compare current into pin 1 against an independent series 0 V probe.
+# Error budgets correspond to the drop across the fixtures' 100 ohm resistors.
+CURRENTS = {
+    case: ("M1", "VSENSE", {"op": 1e-8, "dc": 1e-8, "ac": 1e-8, "tran": 1e-7})
+    for case in ("mos-body-n", "mos-body-p")
+}
 
 
 def execute(args, cwd):
@@ -39,7 +49,7 @@ def execute(args, cwd):
     return proc.stdout
 
 
-def reference(executable, path, node, kinds, work):
+def reference(executable, path, node, kinds, work, sense=None):
     # Only the checked-in examples are inputs. Never run user-supplied control code.
     deck = path.read_text(encoding="utf-8").strip().splitlines()
     if deck.pop().strip().lower() != ".end":
@@ -50,10 +60,13 @@ def reference(executable, path, node, kinds, work):
     deck += [".options reltol=1e-8 abstol=1e-14 vntol=1e-11", ".control", "set numdgt=17", "run"]
     for kind in kinds:
         deck += [f"setplot {kind}1", f"wrdata {kind}.txt v({node})"]
+        if sense:
+            deck.append(f"wrdata {kind}-current.txt i({sense})")
     deck += ["quit", ".endc", ".end"]
     (work / "reference.cir").write_text("\n".join(deck) + "\n", encoding="utf-8")
     log = execute([executable, "-n", "-b", "reference.cir"], work)
-    if not all((work / f"{kind}.txt").exists() for kind in kinds):
+    suffixes = ("", "-current") if sense else ("",)
+    if not all((work / f"{kind}{suffix}.txt").is_file() for kind in kinds for suffix in suffixes):
         raise RuntimeError(f"{path.name}: missing reference data\n{log}")
 
 
@@ -65,9 +78,9 @@ def interpolate(xs, ys, x):
     return ys[i - 1] + (ys[i] - ys[i - 1]) * (x - xs[i - 1]) / (xs[i] - xs[i - 1])
 
 
-def compare(analysis, node, data):
+def compare(analysis, label, data, quantity="voltages_v"):
     kind = analysis["kind"]
-    values = next(v for k, v in analysis["voltages_v"].items() if k.lower() == node)
+    values = next(v for k, v in analysis[quantity].items() if k.lower() == label.lower())
     rows = [list(map(float, row.split())) for row in data.read_text().splitlines()]
     if not rows or not values or any(len(row) != (3 if kind == "ac" else 2) for row in rows):
         raise ValueError(f"{kind}: missing or invalid reference samples")
@@ -98,7 +111,7 @@ def compare(analysis, node, data):
             raise ValueError(f"{kind}: incompatible sample grids")
     errors = [abs(a - b) for a, b in zip(actual, expected)]
     if len(actual) != len(expected) or not all(map(math.isfinite, errors)):
-        raise ValueError(f"{kind}: sample counts differ or non-finite voltage")
+        raise ValueError(f"{kind}: sample counts differ or non-finite sample")
     return len(errors), max(errors)
 
 
@@ -134,14 +147,23 @@ def main():
             inputs[path.name] = hashlib.sha256(path.read_bytes()).hexdigest()
             if result["format"] != "circuitcraft.result/1" or result["input_sha256"] != inputs[path.name]:
                 raise ValueError("solver report and fixture differ")
-            reference(ng, path, node, limits, work)
+            current = CURRENTS.get(name)
+            reference(ng, path, node, limits, work, current[1] if current else None)
             for kind, limit in limits.items():
                 analysis, = [a for a in result["analyses"] if a["kind"] == kind]
+                details = {}
+                if kind == "tran" and name in REFERENCE_MAX_STEP_S:
+                    details["reference_max_step_s"] = REFERENCE_MAX_STEP_S[name]
                 count, error = compare(analysis, node, work / f"{kind}.txt")
                 checks.append(dict(example=path.name, kind=kind, node=node, samples=count,
-                                   max_abs_error_v=error, limit_v=limit, passed=error <= limit))
-                if kind == "tran" and name in REFERENCE_MAX_STEP_S:
-                    checks[-1]["reference_max_step_s"] = REFERENCE_MAX_STEP_S[name]
+                                   max_abs_error_v=error, limit_v=limit, passed=error <= limit,
+                                   **details))
+                if current:
+                    element, sense, budgets = current
+                    count, error = compare(analysis, element, work / f"{kind}-current.txt", "currents_a")
+                    checks.append(dict(example=path.name, kind=kind, current=element, probe=sense,
+                                       samples=count, max_abs_error_a=error, limit_a=budgets[kind],
+                                       passed=error <= budgets[kind], **details))
     report = {
         "solver": execute([solver, "--version"], ROOT).strip(),
         "reference": version.group(0),
