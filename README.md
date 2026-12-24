@@ -6,6 +6,8 @@
 
 独立的 Rust 电路求解库与命令行工具。0.6.0 支持一组明确的 SPICE 语法，可计算节点电压、支路电流、输出噪声及输入等效噪声。求解在本地完成。运行时无需 ngspice、PCBCraft 或 EMCraft。
 
+开发版支持 [RV32 与 74HC 数字仿真](docs/digital.md)。用 [TTL32 单核 CPU 示例](examples/ttl32/)可以离线验证乘法和跨字读写，也可以启动无 MMU Linux，核对串口输出、寄存器和总线活动。
+
 ## 从源码验证复位电路
 
 使用 Git 和 Rust 1.88 或更高版本。本仓库的 `main` 是公开开发主线。首次构建会下载依赖，下面的示例无需访问私有器件库。Apple 芯片 Mac 可按[安装指南](INSTALL.md)使用公开预览包。
@@ -46,6 +48,7 @@ target/release/circuitcraft solve examples/orion-reset.cir > target/reset.json
 
 ```sh
 cargo build --release --locked
+target/release/circuitcraft rv32 examples/ttl32/smoke.json > target/ttl32.json
 target/release/circuitcraft check examples/mos-stage.cir
 target/release/circuitcraft solve examples/audio/preamp.cir > target/preamp.json
 target/release/circuitcraft check examples/sparse/rc-ladder.cir

@@ -4,7 +4,7 @@ name = "circuitcraft"
 version = "0.6.0"
 edition = "2024"
 rust-version = "1.88"
-description = "Standalone circuit analysis library and CLI for SPICE netlists"
+description = "Standalone Rust library and CLI for SPICE analysis and RV32 digital simulation"
 publish = false
 
 [dependencies]

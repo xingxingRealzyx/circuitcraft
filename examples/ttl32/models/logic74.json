@@ -1,0 +1,49 @@
+{
+  "format": "craft.digital.logic/1",
+  "revision": 1,
+  "scope": "Ideal HC functional models. No PCB footprint, delay, setup, hold, drive strength, fanout or power-up guarantees.",
+  "models": {
+    "74HC283": {
+      "source": "https://www.ti.com/product/CD74HC283",
+      "operation": "add4",
+      "index": "one bit slice, A + 2*B + 4*Cin, result S + 2*Cout, cascade 4 slices",
+      "channels": 4, "table": [0, 1, 1, 2, 1, 2, 2, 3]
+    },
+    "74HC86": {
+      "source": "https://www.ti.com/product/SN74HC86",
+      "operation": "xor", "index": "A + 2*B", "channels": 4, "table": [0, 1, 1, 0]
+    },
+    "74HC08": {
+      "source": "https://www.ti.com/product/SN74HC08",
+      "operation": "and", "index": "A + 2*B", "channels": 4, "table": [0, 0, 0, 1]
+    },
+    "74HC32": {
+      "source": "https://www.ti.com/product/SN74HC32",
+      "operation": "or", "index": "A + 2*B", "channels": 4, "table": [0, 1, 1, 1]
+    },
+    "74HC04": {
+      "source": "https://www.ti.com/product/SN74HC04",
+      "operation": "not", "index": "A", "channels": 6, "table": [1, 0]
+    },
+    "74HC157": {
+      "source": "https://www.ti.com/product/SN74HC157",
+      "operation": "mux", "index": "A + 2*B + 4*select + 8*disable", "channels": 4,
+      "table": [0, 1, 0, 1, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0]
+    },
+    "74HC138": {
+      "source": "https://www.ti.com/product/SN74HC138",
+      "operation": "decode_n", "index": "A + 2*B + 4*C + 8*disabled, disabled = !G1 | G2A_n | G2B_n",
+      "channels": 8, "table": [254, 253, 251, 247, 239, 223, 191, 127, 255, 255, 255, 255, 255, 255, 255, 255]
+    },
+    "74HC574": {
+      "source": "https://www.ti.com/product/SN74HC574",
+      "operation": "dff8", "index": "Q + 2*D + 4*rising_edge -> next Q. OE_n high makes output Z independently",
+      "channels": 8, "table": [0, 1, 0, 1, 0, 0, 1, 1]
+    },
+    "74HC245": {
+      "source": "https://www.ti.com/product/SN74HC245",
+      "operation": "transceiver", "index": "DIR + 2*OE_n -> 0:Z 1:AtoB 2:BtoA",
+      "channels": 8, "table": [2, 1, 0, 0]
+    }
+  }
+}

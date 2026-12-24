@@ -4,6 +4,8 @@
 
 CircuitCraft is a Rust library and command-line circuit solver. It reads a documented subset of SPICE and produces JSON reports for operating points, DC sweeps, small-signal AC, transients and noise. It runs locally without a separate SPICE engine, desktop application or component catalog.
 
+The development CLI supports [RV32 and 74HC functional simulation](docs/digital.md). The [TTL32 single-core CPU example](examples/ttl32/) checks multiplication and unaligned memory access offline. It can also boot no-MMU Linux and compare UART, register and bus reports.
+
 ## Solve your first circuit
 
 For the Apple silicon preview, follow the [installation guide](INSTALL.md). To build the CLI from source on macOS or Linux, use Git and Rust 1.88 or newer with Cargo. The first build fetches the dependencies pinned in `Cargo.lock`.
@@ -51,6 +53,7 @@ The [reset fixture](examples/orion-reset.cir) charges 1 µF through 10 kΩ from 
 | Inspect audio noise | [Preamp](examples/audio/preamp.cir) | `target/release/circuitcraft solve examples/audio/preamp.cir > target/noise.json` |
 | Compare component tolerances | [Divider](examples/divider-study.json) | `target/release/circuitcraft study examples/divider-study.json > target/study.json` |
 | Exercise sparse solving | [256-stage ladder](examples/sparse/rc-ladder.cir) | `target/release/circuitcraft check examples/sparse/rc-ladder.cir` |
+| Test a 32-bit CPU offline | [TTL32](examples/ttl32/) | `target/release/circuitcraft rv32 examples/ttl32/smoke.json > target/ttl32.json` |
 
 For integration, call `circuitcraft::check` and `circuitcraft::solve` in Rust or use [PCBCraft schematic simulation](https://github.com/xingxingRealzyx/pcbcraft-public/blob/main/docs/circuit-simulation.md). CircuitCraft has no standalone GUI. The [parameter study guide](docs/study.md), [sparse benchmarks](docs/sparse-benchmark.md) and [noise comparisons](docs/noise-reference.md) describe the numerical checks and limits. The ngspice comparison tools are optional.
 

@@ -1,0 +1,66 @@
+{
+  "format": "circuitcraft.rv32/1",
+  "library": {
+    "file": "models/logic74.json",
+    "sha256": "c45b606da34853df0d3a243291b5cd3d6e7fd38b7b9bd1e3be373f6722c11301"
+  },
+  "image": {
+    "file": "linux/Image",
+    "sha256": "5f596134705d5aa8e7c8c406695a560d08faaff4a86bc715659e53cbebba6c7e"
+  },
+  "dtb": {
+    "file": "linux/sixtyfourmb.dtb",
+    "sha256": "0a840b89dc793b0e9d781b69e0c2df7640747708dd2e212acd9667da6c1760d8"
+  },
+  "max_steps": 160000000,
+  "steps_per_us": 32,
+  "trace_beats": 512,
+  "console": [
+    {
+      "wait": "buildroot login: ",
+      "send": "root\n"
+    },
+    {
+      "wait": "~ # ",
+      "send": "uname -a\n"
+    },
+    {
+      "wait": "~ # ",
+      "send": "cat /proc/cpuinfo\n"
+    },
+    {
+      "wait": "~ # ",
+      "send": "busybox | head -n1\n"
+    },
+    {
+      "wait": "~ # ",
+      "send": "echo $((74*32))\n"
+    },
+    {
+      "wait": "~ # ",
+      "send": "echo $((4096*4096-1))\n"
+    },
+    {
+      "wait": "~ # ",
+      "send": "echo HC32 > /tmp/bus; cat /tmp/bus\n"
+    },
+    {
+      "wait": "~ # ",
+      "send": "echo TTL32_LINUX_OK\n"
+    },
+    {
+      "wait": "~ # ",
+      "send": "poweroff -f\n"
+    }
+  ],
+  "expect": [
+    "Welcome to Buildroot",
+    "Linux buildroot 6.1.14 #4 Sat Mar 25 09:20:08 EDT 2023 riscv32 GNU/Linux",
+    "isa\t\t: rv32ima",
+    "mmu\t\t: none",
+    "2368",
+    "16777215",
+    "HC32",
+    "TTL32_LINUX_OK"
+  ]
+}

@@ -1,0 +1,20 @@
+{
+  "boot-pins": {
+    "retired": 53929405,
+    "interrupts": 202,
+    "bus_sha256": "53632434d3df763e6f0c8f1647f7591ef2b3bf3296a30ceca8087de4848d336a",
+    "ram_sha256": "ed10416dd7fa039cdf49bf3335f4885947a9a4047cf1e6639962033815462e67",
+    "uart_sha256": "083d290973f297211de60d524d7528093aa911c4e39b3627fb673ff688e69674",
+    "user_retired": 1502491,
+    "bus_beats": 80932345
+  },
+  "timer-stress": {
+    "retired": 75157321,
+    "interrupts": 7038,
+    "bus_sha256": "4f6e22797717c9bf1c3a460e51546bb20af0560d2ce8052a6086a2d6f8ddae8f",
+    "ram_sha256": "8025f544ab91fab874f983cb522a3f4041b329173ba9a81560d0403b320a8744",
+    "uart_sha256": "00fc2224709ae8b563874e1cdb857883ceb9e7d46ec575a1b56acd608905ac52",
+    "user_retired": 1505650,
+    "bus_beats": 110997580
+  }
+}

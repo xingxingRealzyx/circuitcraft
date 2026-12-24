@@ -1,7 +1,8 @@
-//! Independent circuit solver. UTF-8 SPICE subset with optional study settings.
-//! No file lookup, external tools or project-specific component knowledge.
+//! SPICE circuit analysis, parameter studies and RV32 functional simulation.
+//! Library callers provide inputs in memory. File lookup belongs to the CLI.
 mod axis;
 mod circuit;
+pub mod digital;
 mod matrix;
 mod parser;
 mod solver;
