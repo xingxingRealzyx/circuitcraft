@@ -6,7 +6,7 @@
 
 独立的 Rust 电路求解库与命令行工具。0.6.0 支持一组明确的 SPICE 语法，可计算节点电压、支路电流、输出噪声及输入等效噪声。求解在本地完成。运行时无需 ngspice、PCBCraft 或 EMCraft。
 
-开发版支持 [RV32 与 74HC 数字仿真](docs/digital.md)。用 [TTL32 单核 CPU 示例](examples/ttl32/)可以离线验证乘法和跨字读写，也可以启动无 MMU Linux，核对串口输出、寄存器和总线活动。
+开发版支持 [RV32 与 74HC 数字仿真](docs/digital.md)。[TTL32 单核 CPU 示例](examples/ttl32/)提供两条独立路径。74HC 引脚网表能自主运行裸机程序，加上 [64 MiB SRAM 和并行 NOR](examples/ttl32/README.md#linux-扩展板) 后可运行无 MMU Linux 内核。500 kHz 双读口板已用 20 Hz 内核和原始根文件系统登录 Buildroot。原版 100 Hz 镜像仍卡在定时中断。[外设扩展](examples/ttl32/PERIPHERALS.md)可选配 32 路 GPIO、SPI 存储卡、I²C、PS/2 键盘和 VGA 子板。Rust 功能仿真也可独立运行。
 
 ## 从源码验证复位电路
 
@@ -48,6 +48,7 @@ target/release/circuitcraft solve examples/orion-reset.cir > target/reset.json
 
 ```sh
 cargo build --release --locked
+python3 examples/ttl32/hardware.py
 target/release/circuitcraft rv32 examples/ttl32/smoke.json > target/ttl32.json
 target/release/circuitcraft check examples/mos-stage.cir
 target/release/circuitcraft solve examples/audio/preamp.cir > target/preamp.json

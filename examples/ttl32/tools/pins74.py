@@ -296,7 +296,7 @@ def bom(*boards):
     groups = {}
     refs = set()
     for net in boards:
-        for item in net["chips"] + net["passives"]:
+        for item in net["chips"] + net["passives"] + net.get("connectors", []):
             ref = item["ref"]
             if ref in refs:
                 raise ValueError(f"duplicate reference {ref}")

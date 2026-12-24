@@ -4,7 +4,7 @@
 
 CircuitCraft is a Rust library and command-line circuit solver. It reads a documented subset of SPICE and produces JSON reports for operating points, DC sweeps, small-signal AC, transients and noise. It runs locally without a separate SPICE engine, desktop application or component catalog.
 
-The development CLI supports [RV32 and 74HC functional simulation](docs/digital.md). The [TTL32 single-core CPU example](examples/ttl32/) checks multiplication and unaligned memory access offline. It can also boot no-MMU Linux and compare UART, register and bus reports.
+The development CLI supports [RV32 and 74HC functional simulation](docs/digital.md). The [TTL32 example](examples/ttl32/) runs a bare-metal program on an autonomous 74HC pin netlist. The [64 MiB SRAM and parallel NOR configuration](examples/ttl32/README.md#linux-扩展板) runs the no-MMU Linux kernel on the pin netlist. The 500 kHz dual-read board reaches a Buildroot shell with a 20 Hz kernel and the original root filesystem. The pinned 100 Hz image still stalls in the periodic timer handler. The optional [peripheral board](examples/ttl32/PERIPHERALS.md) adds 32 GPIO lines, SPI storage, I²C, PS/2 keyboard input and a VGA daughterboard. The Rust functional simulator runs separately.
 
 ## Solve your first circuit
 
@@ -53,7 +53,8 @@ The [reset fixture](examples/orion-reset.cir) charges 1 µF through 10 kΩ from 
 | Inspect audio noise | [Preamp](examples/audio/preamp.cir) | `target/release/circuitcraft solve examples/audio/preamp.cir > target/noise.json` |
 | Compare component tolerances | [Divider](examples/divider-study.json) | `target/release/circuitcraft study examples/divider-study.json > target/study.json` |
 | Exercise sparse solving | [256-stage ladder](examples/sparse/rc-ladder.cir) | `target/release/circuitcraft check examples/sparse/rc-ladder.cir` |
-| Test a 32-bit CPU offline | [TTL32](examples/ttl32/) | `target/release/circuitcraft rv32 examples/ttl32/smoke.json > target/ttl32.json` |
+| Clock the 74HC circuit | [TTL32](examples/ttl32/) | `python3 examples/ttl32/hardware.py` |
+| Run the RV32 reference | [TTL32](examples/ttl32/) | `target/release/circuitcraft rv32 examples/ttl32/smoke.json > target/ttl32.json` |
 
 For integration, call `circuitcraft::check` and `circuitcraft::solve` in Rust or use [PCBCraft schematic simulation](https://github.com/xingxingRealzyx/pcbcraft-public/blob/main/docs/circuit-simulation.md). CircuitCraft has no standalone GUI. The [parameter study guide](docs/study.md), [sparse benchmarks](docs/sparse-benchmark.md) and [noise comparisons](docs/noise-reference.md) describe the numerical checks and limits. The ngspice comparison tools are optional.
 

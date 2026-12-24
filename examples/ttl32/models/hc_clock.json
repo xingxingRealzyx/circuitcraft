@@ -1,0 +1,62 @@
+{
+  "format": "craft.digital.parts/1",
+  "revision": 1,
+  "scope": "Clock source and distribution. Physical pins are in package order. Timing values reference the specified test conditions, not measured board delays.",
+  "models": {
+    "OSC": {
+      "part_id": "C42448900",
+      "mpn": "OH2EL89CFI-111YLC-4M",
+      "footprint": "SMD3225-4P",
+      "pins": ["OE", "GND", "OUT", "VCC"],
+      "operation": "cmos_oscillator",
+      "supplier": "https://item.szlcsc.com/44509783.html",
+      "datasheet": "https://atta.szlcsc.com/upload/public/pdf/source/20251107/B63E8094D25763FD2F6341B5FB7B924C.pdf",
+      "pin_page": 2,
+      "function_page": 1,
+      "pin_notes": "YXC YSO130HR pin 1 Tri-state is active-high enable. Tie high for continuous operation. Pin 4 is VDD. Bypass to pin 2 with 100 nF.",
+      "supply_v": 5,
+      "frequency_hz": 4000000,
+      "tolerance_ppm": 30,
+      "initial_tolerance_ppm": 10,
+      "temperature_stability_ppm": 20,
+      "temperature_c": [-40, 85],
+      "aging_ppm_per_year_max": 3,
+      "duty_cycle_pct": [45, 55],
+      "startup_max_ms": 3,
+      "rise_fall_max_ns": 4,
+      "load_pf": 15,
+      "voh_min_vdd_ratio": 0.9,
+      "vol_max_vdd_ratio": 0.1
+    },
+    "74HCT244": {
+      "part_id": "C6776",
+      "mpn": "SN74HCT244DWR",
+      "footprint": "DW0020A",
+      "pins": [
+        "/OE1", "A0", "Y7", "A1", "Y6", "A2", "Y5", "A3", "Y4", "GND",
+        "A4", "Y3", "A5", "Y2", "A6", "Y1", "A7", "Y0", "/OE2", "VCC"
+      ],
+      "operation": "dual_quad_tristate_buffer",
+      "supplier": "https://www.lcsc.com/product-detail/C6776.html",
+      "datasheet": "https://www.ti.com/lit/ds/symlink/sn74hct244.pdf",
+      "pin_page": 3,
+      "function_page": 9,
+      "pin_notes": "TI 1A1..1A4 and 1Y1..1Y4 map to lanes 0..3 controlled by /OE1. 2A1..2A4 and 2Y1..2Y4 map to lanes 4..7 controlled by /OE2. Both groups are noninverting with active-low enables.",
+      "supply_range_v": [4.5, 5.5],
+      "input_capacitance_max_pf": 10,
+      "timing": {
+        "reference": "TI SCLS175I section 5.8, page 7, A to Y. Test circuit and waveforms on page 8. Load includes probe and fixture. No guaranteed minimum propagation delay or output-to-output skew.",
+        "test_vcc_v": 4.5,
+        "test_pulse_rate_max_hz": 1000000,
+        "test_input_rise_fall_ns": 6,
+        "test_source_ohm": 50,
+        "tpd_min_ns": null,
+        "skew_max_ns": null,
+        "tpd_max_ns_at_50pf": 42,
+        "tpd_max_ns_at_150pf": 68,
+        "transition_max_ns_at_50pf": 18,
+        "transition_max_ns_at_150pf": 63
+      }
+    }
+  }
+}

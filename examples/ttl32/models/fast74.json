@@ -1,0 +1,292 @@
+{
+  "format": "craft.digital.parts/1",
+  "revision": 1,
+  "library_revision": 14,
+  "library_sha256": "58648baebe117d79fbb7ff1bb0353e595ba9d9461795a5e661112cb070626cd2",
+  "library_commit": "ce6309cb0fb6c7b34467ab07a9687eac1f94c17d",
+  "supplement_sha256": "d8bb240222b8a917c21da299c32bd73c3843f1bceec897b133b1e7b348957478",
+  "digital_sha256": {
+    "74xx.json": "519fe4fbb85f89bba3b496820862be5ba87678e698e2d5d2fdd111c5e6e1cfd2",
+    "logic74.json": "bec6b4f54afaba638a4f24d2574845998972ff0b0b65cd5e89b3d61570ca30c7",
+    "timing74.json": "ca8b83d17b321068fe19a363e7a12209a8c27b74b8f600b40b33351f98453a5c"
+  },
+  "vcc_v": 4.5,
+  "ambient_c": [
+    -40,
+    85
+  ],
+  "output_load_pf": 50,
+  "models": {
+    "74AC08": {
+      "part_id": "C352941",
+      "mpn": "SN74AC08DR",
+      "footprint": "D0014A",
+      "pins": [
+        "1A",
+        "1B",
+        "1Y",
+        "2A",
+        "2B",
+        "2Y",
+        "GND",
+        "3Y",
+        "3A",
+        "3B",
+        "4Y",
+        "4A",
+        "4B",
+        "VCC"
+      ],
+      "operation": "and",
+      "function": "nY = nA AND nB",
+      "product": "https://www.lcsc.com/product-detail/C352941.html",
+      "datasheet": "https://www.ti.com/lit/ds/symlink/sn74ac08.pdf",
+      "pin_page": 3,
+      "function_page": 8,
+      "source": "sources/TI(德州仪器)/SN74AC08DR/r1/smd.json",
+      "logic": {
+        "source": "https://www.ti.com/product/SN74AC08",
+        "operation": "and",
+        "index": "A + 2*B",
+        "channels": 4,
+        "table": [
+          0,
+          0,
+          0,
+          1
+        ]
+      },
+      "timing": {
+        "part_id": "C352941",
+        "revision": "SCAS536F",
+        "pages": [
+          6,
+          7
+        ],
+        "timing_vcc_range_v": [
+          4.5,
+          5.5
+        ],
+        "test_source_ohm": 50,
+        "test_pulse_rate_max_hz": 1000000,
+        "test_input_rise_fall_max_ns": 2.5,
+        "min_ns": {
+          "ab_y": 1
+        },
+        "max_ns": {
+          "ab_y": 8.5
+        },
+        "transitions": {
+          "tPLH": {
+            "path": "ab_y",
+            "min_ns": 1,
+            "typ_25c_ns": 5.5,
+            "max_ns": 8.5
+          },
+          "tPHL": {
+            "path": "ab_y",
+            "min_ns": 1,
+            "typ_25c_ns": 5.5,
+            "max_ns": 7.5
+          }
+        }
+      }
+    },
+    "74AC32": {
+      "part_id": "C352943",
+      "mpn": "SN74AC32DR",
+      "footprint": "D0014A",
+      "pins": [
+        "1A",
+        "1B",
+        "1Y",
+        "2A",
+        "2B",
+        "2Y",
+        "GND",
+        "3Y",
+        "3A",
+        "3B",
+        "4Y",
+        "4A",
+        "4B",
+        "VCC"
+      ],
+      "operation": "or",
+      "function": "nY = nA OR nB",
+      "product": "https://www.lcsc.com/product-detail/C352943.html",
+      "datasheet": "https://www.ti.com/lit/ds/symlink/sn74ac32.pdf",
+      "pin_page": 3,
+      "function_page": 9,
+      "source": "sources/TI(德州仪器)/SN74AC32DR/r1/smd.json",
+      "logic": {
+        "source": "https://www.ti.com/product/SN74AC32",
+        "operation": "or",
+        "index": "A + 2*B",
+        "channels": 4,
+        "table": [
+          0,
+          1,
+          1,
+          1
+        ]
+      },
+      "timing": {
+        "part_id": "C352943",
+        "revision": "SCAS528H",
+        "pages": [
+          7,
+          8
+        ],
+        "timing_vcc_range_v": [
+          4.5,
+          5.5
+        ],
+        "test_source_ohm": 50,
+        "test_pulse_rate_max_hz": 1000000,
+        "test_input_rise_fall_max_ns": 2.5,
+        "min_ns": {
+          "ab_y": 1
+        },
+        "max_ns": {
+          "ab_y": 9
+        },
+        "transitions": {
+          "tPLH": {
+            "path": "ab_y",
+            "min_ns": 1,
+            "typ_25c_ns": 5.5,
+            "max_ns": 9
+          },
+          "tPHL": {
+            "path": "ab_y",
+            "min_ns": 1,
+            "typ_25c_ns": 5,
+            "max_ns": 8.5
+          }
+        }
+      }
+    },
+    "74ACT244": {
+      "part_id": "C6930",
+      "mpn": "SN74ACT244PWR",
+      "footprint": "PW0020A",
+      "pins": [
+        "/OE1",
+        "A0",
+        "Y7",
+        "A1",
+        "Y6",
+        "A2",
+        "Y5",
+        "A3",
+        "Y4",
+        "GND",
+        "A4",
+        "Y3",
+        "A5",
+        "Y2",
+        "A6",
+        "Y1",
+        "A7",
+        "Y0",
+        "/OE2",
+        "VCC"
+      ],
+      "operation": "dual_quad_tristate_buffer",
+      "function": "Yn = /OEk ? Z : An. k = 1 for lanes 0..3, 2 for lanes 4..7.",
+      "product": "https://www.lcsc.com/product-detail/C6930.html",
+      "datasheet": "https://www.ti.com/lit/ds/symlink/sn74act244.pdf",
+      "pin_page": 3,
+      "function_page": 9,
+      "source": "sources/TI(德州仪器)/SN74ACT244PWR/r1/smd.json",
+      "pin_notes": "TI 1A1..1A4 and 1Y1..1Y4 map to A0..A3 and Y0..Y3. TI 2A1..2A4 and 2Y1..2Y4 map to A4..A7 and Y4..Y7. /OE1 and /OE2 are TI 1OE and 2OE.",
+      "logic": {
+        "source": "https://www.ti.com/product/SN74ACT244",
+        "operation": "dual_quad_tristate_buffer",
+        "index": "An + 2*OE_n, using the physical level of each lane enable. Result 3 means high impedance Z.",
+        "channels": 8,
+        "table": [
+          0,
+          1,
+          3,
+          3
+        ],
+        "enable_by_lane": [
+          "/OE1",
+          "/OE1",
+          "/OE1",
+          "/OE1",
+          "/OE2",
+          "/OE2",
+          "/OE2",
+          "/OE2"
+        ]
+      },
+      "timing": {
+        "part_id": "C6930",
+        "revision": "SCAS517G",
+        "pages": [
+          6,
+          7,
+          8
+        ],
+        "timing_vcc_range_v": [
+          4.5,
+          5.5
+        ],
+        "test_source_ohm": 50,
+        "test_pulse_rate_max_hz": 1000000,
+        "test_input_rise_fall_max_ns": 2.5,
+        "min_ns": {
+          "data": 1.5,
+          "enable": 1,
+          "disable": 1.5
+        },
+        "max_ns": {
+          "data": 10,
+          "enable": 10.5,
+          "disable": 10.5
+        },
+        "transitions": {
+          "tPLH": {
+            "path": "data",
+            "min_ns": 1.5,
+            "typ_25c_ns": 6.5,
+            "max_ns": 10
+          },
+          "tPHL": {
+            "path": "data",
+            "min_ns": 1.5,
+            "typ_25c_ns": 7,
+            "max_ns": 10
+          },
+          "tPZH": {
+            "path": "enable",
+            "min_ns": 1,
+            "typ_25c_ns": 7,
+            "max_ns": 9.5
+          },
+          "tPZL": {
+            "path": "enable",
+            "min_ns": 1.5,
+            "typ_25c_ns": 7,
+            "max_ns": 10.5
+          },
+          "tPHZ": {
+            "path": "disable",
+            "min_ns": 1.5,
+            "typ_25c_ns": 8,
+            "max_ns": 10.5
+          },
+          "tPLZ": {
+            "path": "disable",
+            "min_ns": 2,
+            "typ_25c_ns": 7.5,
+            "max_ns": 10.5
+          }
+        }
+      }
+    }
+  }
+}

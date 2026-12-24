@@ -2,6 +2,16 @@
 
 开发版新增独立的 `rv32` 子命令，输入带校验摘要的本地工程。Rust 库只处理调用方提供的字节，CLI 读取工程指定的文件。运行来宾时没有外部模拟器、宿主文件映射或网络。SPICE、研究请求和原有输出格式保持不变。
 
+## TTL32 整机引脚仿真
+
+从仓库根目录运行 `python3 examples/ttl32/hardware.py`。这条路径只依赖 Python 3.9+ 标准库。它根据芯片引脚生成一份独立网表，断开原测试台的 67 路控制输入，复位后只施加时钟。串口输出、寄存器组与三态总线通过引脚观测。用 `--netlist examples/ttl32/results/hc/board.json` 可独立重放。详见[硬件范围、验收与输出](../examples/ttl32/README.md#整机引脚仿真)。
+
+在[Linux 扩展板](../examples/ttl32/README.md#linux-扩展板)上，`python3 examples/ttl32/hardware.py --linux` 从 8 片并行 NOR 启动，装载 128 片 SRAM，用板载晶振分频得到的时钟运行 Linux。默认采用 AC/ACT 器件、双读口控制器和 500 kHz 实时时基。原版内核在 futex 初始化后卡在定时中断。使用[另编的 20 Hz 内核](../examples/ttl32/linux/README.md#低频处理器上的-linux-对照实验)和字节相同的根文件系统可登录 Buildroot。追加 `--timing-only` 可单独生成分频、路径和负载报告。需要固定镜像与 C++17 编译器。该路径编译整机引脚逻辑，独立于 Rust 的来宾指令执行器。
+
+[外设网表和 Linux 驱动](../examples/ttl32/PERIPHERALS.md)可通过 `--linux --peripherals` 启用。扩展主板引出 32 路 GPIO、SD 卡 SPI 口、I²C、PS/2 和视频写口。存储测试在独立副本上读写，视频子板按实际写脉冲还原一帧数字输出。
+
+以下章节介绍另一个入口 `circuitcraft rv32`。它提供快速参考结果和 Linux 功能实验。该入口中的 `pin-netlist` 指 ALU 路径，不能用来判定整机硬件已经启动 Linux。
+
 ## 可复现的最小实验
 
 仅需 Rust 1.88 或更新版本。下列测试从九种逻辑的公开真值表定义生成内存中的测试库，用九条 RV32 指令向串口发送 A 和换行，再写关机寄存器。它独立重算所有总线拍的摘要，不需要商业器件资源。

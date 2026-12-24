@@ -208,7 +208,14 @@ def main():
     summary = OUT / "summary.json"
     save(summary, {"functional_pass": False, "status": "incomplete"})
     child(sys.executable, "tools/pins74.py", "--check")
+    # The autonomous board runs first. The CLI result only reaches this
+    # independent post-run comparison, never the connector or the netlist.
+    child(sys.executable, "hardware.py")
+    hc = load(OUT / "hc/report.json")
     smoke = boot(cli, "smoke.json", "smoke.json")
+    fields = ["halt", "pc", "uart", "trace", "registers", "retired"]
+    for field in fields:
+        check(hc[field] == smoke[field], f"autonomous 74HC mismatch: {field}")
     check(
         smoke["uart"] == "TTL32_OK\n"
         and smoke["retired"] == 63
@@ -244,6 +251,14 @@ def main():
     report = {
         "functional_pass": True,
         "physical_signoff": False,
+        "autonomous_74hc": {
+            "board_sha256": hc["board_sha256"],
+            "inputs": hc["inputs"],
+            "chips": hc["inventory"]["chips"],
+            "clocks": hc["clocks"],
+            "beats": len(hc["trace"]),
+            "equal_fields": fields,
+        },
         "linux": linux,
         "wiring": wiring,
         "bare_checks": bare["checks"],

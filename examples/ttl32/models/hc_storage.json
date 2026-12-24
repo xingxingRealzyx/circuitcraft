@@ -1,0 +1,54 @@
+{
+  "format": "craft.digital.parts/1",
+  "revision": 1,
+  "scope": "Physical package pins and source references. VSS is named GND, VDD is VCC, and / marks active-low controls. Package names describe the manufacturer outline, not validated PCB land patterns.",
+  "models": {
+    "SRAM512K": {
+      "part_id": "C1349756",
+      "mpn": "AS6C4008-55STIN",
+      "footprint": "sTSOP-32_8x13.4mm",
+      "pins": [
+        "A11", "A9", "A8", "A13", "/WE", "A17", "A15", "VCC",
+        "A18", "A16", "A14", "A12", "A7", "A6", "A5", "A4",
+        "A3", "A2", "A1", "A0", "DQ0", "DQ1", "DQ2", "GND",
+        "DQ3", "DQ4", "DQ5", "DQ6", "DQ7", "/CE", "A10", "/OE"
+      ],
+      "operation": "async_sram_512kx8",
+      "supplier": "https://item.szlcsc.com/1440039.html",
+      "datasheet": "https://www.alliancememory.com/wp-content/uploads/AS6C4008.pdf",
+      "pin_page": 2,
+      "function_page": 3,
+      "write_page": 6
+    },
+    "FLASH512K": {
+      "part_id": "C633800",
+      "mpn": "SST39SF040-70-4C-WHE",
+      "footprint": "TSOP-32_8x14mm",
+      "pins": [
+        "A11", "A9", "A8", "A13", "A14", "A17", "/WE", "VCC",
+        "A18", "A16", "A15", "A12", "A7", "A6", "A5", "A4",
+        "A3", "A2", "A1", "A0", "DQ0", "DQ1", "DQ2", "GND",
+        "DQ3", "DQ4", "DQ5", "DQ6", "DQ7", "/CE", "A10", "/OE"
+      ],
+      "operation": "parallel_nor_512kx8_read_only",
+      "supplier": "https://item.szlcsc.com/663465.html",
+      "datasheet": "https://ww1.microchip.com/downloads/en/DeviceDoc/20005022C.pdf",
+      "pin_page": 5,
+      "function_page": 7
+    },
+    "74HCT245": {
+      "part_id": "C132267",
+      "mpn": "SN74HCT245DWR",
+      "footprint": "DW0020A",
+      "pins": [
+        "DIR", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8", "GND",
+        "B8", "B7", "B6", "B5", "B4", "B3", "B2", "B1", "/OE", "VCC"
+      ],
+      "operation": "transceiver",
+      "supplier": "https://www.lcsc.com/product-detail/C132267.html",
+      "datasheet": "https://www.ti.com/lit/ds/symlink/sn74hct245.pdf",
+      "pin_page": 3,
+      "function_page": 9
+    }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "part_id": "C6762",
+  "mpn": "SN74HC74DR",
+  "footprint": "D0014A",
+  "pins": [
+    "/1CLR",
+    "1D",
+    "1CLK",
+    "/1PRE",
+    "1Q",
+    "/1Q",
+    "GND",
+    "/2Q",
+    "2Q",
+    "/2PRE",
+    "2CLK",
+    "2D",
+    "/2CLR",
+    "VCC"
+  ],
+  "operation": "dff2_async",
+  "datasheet": "https://www.ti.com/lit/ds/symlink/sn74hc74.pdf",
+  "pin_page": 3,
+  "function_page": 11
+}

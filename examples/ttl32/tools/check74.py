@@ -1,23 +1,53 @@
 """Pin-driven four-state evaluator, independent from the CPU instruction model."""
 
-from collections import Counter, defaultdict
 import argparse
 import copy
 import hashlib
 import json
-from pathlib import Path
 import random
+from collections import Counter, defaultdict
+from pathlib import Path
 
 BASE = Path(__file__).resolve().parents[1]
 MODELS = BASE / "models/74xx.json"
+HC74 = BASE / "models/74hc74.json"
 OUT = BASE / "hardware"
 X, Z = 2, 3
 MASK = (1 << 32) - 1
+# Pin-compatible logic only. Identity, load and timing use the physical model.
+FAST_LOGIC = {"74AC08": "74HC08", "74AC32": "74HC32", "74ACT244": "74HCT244"}
 
 
 def check(condition, message):
     if not condition:
         raise ValueError(message)
+
+
+def fast_models(board):
+    """Bind AC/ACT packages to the board's pinned catalog before evaluation."""
+    parts = [chip for chip in board["chips"] if chip["model"] in FAST_LOGIC]
+    if not parts and "fast74_sha256" not in board:
+        return {}
+    from hc_fast_catalog import FAST, models
+
+    check(
+        board.get("fast74_sha256") == hashlib.sha256(FAST.read_bytes()).hexdigest(),
+        "fast74_sha256 missing or changed, regenerate the netlist",
+    )
+    library = models()
+    for chip in parts:
+        model, ref = chip["model"], chip["ref"]
+        check(model in library, f"{ref} missing fast model {model}")
+        spec = library[model]
+        check(
+            all(chip.get(k) == spec[k] for k in ("part_id", "mpn", "footprint")),
+            f"{ref} part mismatch",
+        )
+        check(
+            chip.get("physical") == spec["pins"] and set(chip["pins"]) == set(spec["pins"]),
+            f"{ref} pin mismatch",
+        )
+    return library
 
 
 def pins(prefix, width=32):
@@ -57,10 +87,65 @@ def mux(a, b, s):
     return logic(a) if a == b else X
 
 
-def pin_function(model, ref):
-    def lanes(prefix, n):
-        return [f"{i+1}{prefix}" for i in range(n)]
+def hc74_channel():
+    """One SN74HC74 section, TI SCLS094F table 8-1. No assumed power-up state."""
+    q = previous_clk = X
+    both_low = False
 
+    def evaluate(clear, data, clk, preset):
+        nonlocal q, previous_clk, both_low
+        last, previous_clk = previous_clk, logic(clk)
+        forbidden, both_low = both_low, clear == preset == 0
+        if both_low:
+            q = X
+            return 1, 1
+        if clear > 1 or preset > 1:
+            q = X
+        elif clear == 0:
+            q = 0
+        elif preset == 0:
+            q = 1
+        elif forbidden:
+            # Releasing both asynchronous controls together has no guaranteed winner.
+            q = X
+        elif last == 0 and clk == 1:
+            q = logic(data)
+        elif (last == 0 and clk > 1) or (last == X and clk == 1):
+            q = X
+        return q, 1 - q if q < 2 else X
+
+    return evaluate
+
+
+class Oscillator:
+    """YSO130HR. Advancing source time changes only this package's phase."""
+
+    def __init__(self):
+        self.level = 0
+
+    def __call__(self, v):
+        # The YSO130HR data sheet specifies high or floating as enabled.
+        return (self.level if v[0] in (1, Z) else Z if v[0] == 0 else X,)
+
+
+def pin_function(model, ref):
+    model = FAST_LOGIC.get(model, model)
+
+    def lanes(prefix, n):
+        return [f"{i + 1}{prefix}" for i in range(n)]
+
+    if model == "OSC":
+        return ["OE"], ["OUT"], Oscillator()
+    if model == "74HCT244":
+
+        def buffer(v):
+            result = []
+            for i in range(8):
+                disable = v[8 + i // 4]
+                result.append(logic(v[i]) if disable == 0 else Z if disable == 1 else X)
+            return tuple(result)
+
+        return pins("A", 8) + ["/OE1", "/OE2"], pins("Y", 8), buffer
     if model in ("74HC08", "74HC32", "74HC86", "74HC04", "74HC157"):
         count = 6 if model == "74HC04" else 4
         ins = lanes("A", count)
@@ -110,6 +195,13 @@ def pin_function(model, ref):
             return tuple(int(i != selected) for i in range(8))
 
         return ["A", "B", "C", "G1", "/G2A", "/G2B"], pins("/Y", 8), decode
+    if model == "74HC74":
+        a, b = hc74_channel(), hc74_channel()
+        return (
+            ["/1CLR", "1D", "1CLK", "/1PRE", "/2CLR", "2D", "2CLK", "/2PRE"],
+            ["1Q", "/1Q", "2Q", "/2Q"],
+            lambda v: a(*v[:4]) + b(*v[4:]),
+        )
     if model == "74HC574":
         state = (X,) * 8
         prev = X
@@ -124,8 +216,8 @@ def pin_function(model, ref):
             return (Z,) * 8 if v[9] == 1 else state if v[9] == 0 else (X,) * 8
 
         return lanes("D", 8) + ["CLK", "/OE"], lanes("Q", 8), latch
-    if model == "74HC245":
-        io = [f"{prefix}{i+1}" for prefix in "AB" for i in range(8)]
+    if model in ("74HC245", "74HCT245"):
+        io = [f"{prefix}{i + 1}" for prefix in "AB" for i in range(8)]
 
         def transfer(v):
             if v[17] == 1:
@@ -155,12 +247,40 @@ class Simulator:
         self.contention = set()
         self.cycles = self.waves = self.ops_run = 0
         self.clock_edges = Counter()
+        self.oscillator = None
+        self.source_ticks = 0
         self.delta_max = 0
         models = json.loads(MODELS.read_text())["models"]
         check(
             board["parts_sha256"] == hashlib.sha256(MODELS.read_bytes()).hexdigest(),
             "component library changed, regenerate the netlist",
         )
+        if any(chip["model"] == "74HC74" for chip in board["chips"]):
+            raw = HC74.read_bytes()
+            check(
+                board.get("hc74_sha256") == hashlib.sha256(raw).hexdigest(),
+                "74HC74 pin description missing or changed, regenerate the netlist",
+            )
+            models["74HC74"] = json.loads(raw)
+        if "storage_sha256" in board:
+            from hc_storage import STORAGE
+
+            raw = STORAGE.read_bytes()
+            check(
+                board["storage_sha256"] == hashlib.sha256(raw).hexdigest(),
+                "storage catalog changed",
+            )
+            models.update(json.loads(raw)["models"])
+        if "clock" in board or any(c["model"] in ("OSC", "74HCT244") for c in board["chips"]):
+            from hc_clock import CLOCK
+
+            raw = CLOCK.read_bytes()
+            check(
+                board.get("clock_sha256") == hashlib.sha256(raw).hexdigest(),
+                "clock catalog changed",
+            )
+            models.update(json.loads(raw)["models"])
+        models.update(fast_models(board))
         refs = set()
         for chip in board["chips"]:
             ref, model, p = chip["ref"], chip["model"], chip["pins"]
@@ -173,20 +293,60 @@ class Simulator:
             )
             check(m["pins"] == chip["physical"] and set(p) == set(m["pins"]), f"{ref} pin mismatch")
             check(p["VCC"] == "VCC" and p["GND"] == "GND", f"{ref} supplies")
-            ins, outs, fn = pin_function(model, ref)
+            if model in ("SRAM512K", "FLASH512K"):
+                from hc_storage import storage_function
+
+                ins, outs, fn = storage_function(chip, board)
+            else:
+                ins, outs, fn = pin_function(model, ref)
             check(set(ins + outs + ["VCC", "GND"]) == set(p), f"{ref} terminal mapping")
             idx = len(self.ops)
+            if model == "OSC":
+                check("clock" in board and self.oscillator is None, f"{ref} unexpected oscillator")
+                check(p["OUT"] == "XO_OUT" and p["OE"] == "VCC", f"{ref} oscillator wiring")
+                self.oscillator, self.oscillator_index = fn, idx
             for n in ins:
                 self.listeners[p[n]].add(idx)
             # A fixed DIR=VCC leaves each A pin permanently in receive mode.
-            if model == "74HC245" and p["DIR"] == "VCC":
+            if model in ("74HC245", "74HCT245") and p["DIR"] == "VCC":
                 outs = outs[8:]
-                fn = lambda values, device=fn: device(values)[8:]
+
+                def drive_b(values, device=fn):
+                    return device(values)[8:]
+
+                fn = drive_b
             for n in outs:
                 self.drivers[p[n]][ref + "." + n] = Z
             self.ops.append(([p[n] for n in ins], [(p[n], ref + "." + n) for n in outs], fn))
         self.valid = False
         self.controls = set(board["ports"]["inputs"] + board["ports"]["inout"])
+        if "clock" in board:
+            extra = set()
+            if board.get("expansion"):
+                from hc_io import check_ports
+
+                extra = check_ports(board)
+            check(self.oscillator is not None, "missing oscillator")
+            check(
+                (self.controls - extra) in ({"RESET_N"}, {"RESET_N", "RX"})
+                and set(board["ports"]["inout"]) <= extra,
+                "unexpected stimulus port for onboard clock",
+            )
+            cfg = board["clock"]
+            source = models["OSC"]
+            self.divider = cfg["divider"]
+            check(
+                type(self.divider) is int
+                and self.divider >= 2
+                and not self.divider & (self.divider - 1)
+                and cfg["source_hz"] == source["frequency_hz"]
+                and cfg["cpu_hz"] * self.divider == cfg["source_hz"],
+                "invalid oscillator frequency or divider",
+            )
+            check(
+                cfg["reset_ms"] >= source["startup_max_ms"],
+                "reset shorter than oscillator startup",
+            )
         self.external = self.controls | {"VCC", "GND"}
         for name in self.external:
             self.drivers[name]["TB"] = Z
@@ -205,12 +365,21 @@ class Simulator:
         self.drivers["GND"]["TB"] = self.v["GND"] = 0
         self.drivers["VCC"]["TB"] = self.v["VCC"] = 1
         initial = {n: int(n.endswith("_N")) for n in board["ports"]["inputs"]}
+        # Assert only the external reset pin. Internal state is determined by wiring.
+        if board.get("expansion"):
+            from hc_io import INPUTS
+
+            initial.update(dict.fromkeys(INPUTS, 1))
+        if "RESET_N" in initial:
+            initial["RESET_N"] = 0
         # No reset is assumed for 574 storage. Resolve the initial unknown
         # decoder outputs before measuring any driven bus or sampling edge.
         self.step(allow_fault=True, **initial)
         self.contention.clear()
         self.resolve(self.drivers)
         check(not self.contention, "unsafe initial conditions")
+        if self.oscillator is not None:
+            check(self.v["XO_OUT"] == self.v["CLK"] == 0, "clock not low in reset")
         self.valid = True
 
     def resolve(self, updated):
@@ -218,6 +387,8 @@ class Simulator:
             drivers = self.drivers[n]
             if len(drivers) == 1:
                 level = next(iter(drivers.values()))
+                if level == Z and n in self.weak:
+                    level = 0
             else:
                 levels = [v for v in drivers.values() if v != Z]
                 if len(levels) > 1:
@@ -230,12 +401,22 @@ class Simulator:
                     level = X
             old = self.v[n]
             if level != old:
-                if old == 0 and level == 1 and n.endswith("_CLK"):
+                if (
+                    old == 0
+                    and level == 1
+                    and (
+                        n.endswith("_CLK")
+                        or (self.oscillator is not None and n in ("XO_OUT", "CLK"))
+                    )
+                ):
                     self.clock_edges[n] += 1
                 self.v[n] = level
                 self.active.update(self.listeners[n])
 
     def step(self, allow_fault=False, **changes):
+        for n, level in changes.items():
+            check(n in self.controls, f"not a testbench port: {n}")
+            check(level in (0, 1, X, Z), "invalid logic level")
         self.cycles += 1
         self.contention.clear()
         if self.valid:
@@ -257,9 +438,12 @@ class Simulator:
             if changes.get("WCLK"):
                 check(self.v["WEN_Q"] in (0, 1), "uninitialized write request")
                 self.drivers_on("D", 15)
+        if self.oscillator is not None and changes.get("RESET_N") == 0:
+            # Skip unobservable source cycles while asynchronous reset holds
+            # every divider clear. Resume at the low phase after startup.
+            self.oscillator.level = self.source_ticks = 0
+            self.active.add(self.oscillator_index)
         for n, level in changes.items():
-            check(n in self.controls, f"not a testbench port: {n}")
-            check(level in (0, 1, X, Z), "invalid logic level")
             self.drivers[n]["TB"] = level
         self.resolve(changes)
         delta = 0
@@ -282,6 +466,26 @@ class Simulator:
         if not allow_fault:
             check(not self.contention, f"unexpected simultaneous drivers: {self.contention}")
 
+    def clock(self, level):
+        """Advance to a CPU edge, driving only the crystal on an onboard clock tree."""
+        check(level in (0, 1), "invalid clock level")
+        if self.oscillator is None:
+            self.step(CLK=level)
+            return
+        check(self.v["RESET_N"] == 1, "divider is held in reset")
+        check(self.v["CLK"] == 1 - level, "expected a clock transition")
+        # All stages clock from Q. The first rising edge ripples through
+        # the cleared stages. Subsequent edges must match the divider.
+        ticks = self.divider if self.source_ticks else 1
+        for i in range(ticks):
+            self.oscillator.level ^= 1
+            self.active.add(self.oscillator_index)
+            self.step()
+            self.source_ticks += 1
+            check(self.v["XO_OUT"] == self.oscillator.level, "oscillator output mismatch")
+            expected = level if i + 1 == ticks else 1 - level
+            check(self.v["CLK"] == expected, "unexpected CPU edge from oscillator and divider")
+
     def bus(self, name):
         return word([self.v[n] for n in pins(name)])
 
@@ -292,6 +496,10 @@ class Simulator:
 
     def pulse(self, name):
         check(self.v[name] == 0, "clock not initially low")
+        if name == "CLK" and self.oscillator is not None:
+            self.clock(1)
+            self.clock(0)
+            return
         self.step(**{name: 1})
         self.step(**{name: 0})
 
@@ -485,7 +693,7 @@ def verify_alu(s, rng, report, rounds):
             s.step(SUB=sub, LEFT=left, ARITH=arith, **drive("OP", code, 3))
             val = s.bus("RESULT")
             check(
-                val == (expect & MASK), f"{name} {a:x} {b:x}: got {val:x}, wanted {expect&MASK:x}"
+                val == (expect & MASK), f"{name} {a:x} {b:x}: got {val:x}, wanted {expect & MASK:x}"
             )
             if name in ("ADD", "SUB"):
                 check(
