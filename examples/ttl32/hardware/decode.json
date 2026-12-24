@@ -1,0 +1,19 @@
+{
+  "format": "ttl32.decode-netlist/1",
+  "parts_sha256": "7419054e88c256acc76d9f792efb30759f3ebc28b8439af65945c2e079a3e9f5",
+  "chips": [
+    {"ref": "U351", "model": "74HC08", "section": "decode", "part_id": "C337768", "mpn": "SN74HC08DR", "footprint": "D0014A", "physical": ["1A", "1B", "1Y", "2A", "2B", "2Y", "GND", "3Y", "3A", "3B", "4Y", "4A", "4B", "VCC"], "pins": {"1A": "IR0", "1B": "IR1", "1Y": "VALID32", "2A": "GND", "2B": "GND", "2Y": "NC_U351_2Y", "GND": "GND", "3Y": "NC_U351_3Y", "3A": "GND", "3B": "GND", "4Y": "NC_U351_4Y", "4A": "GND", "4B": "GND", "VCC": "VCC"}},
+    {"ref": "U352", "model": "74HC138", "section": "decode", "part_id": "C6818", "mpn": "SN74HC138DR", "footprint": "D0016A", "physical": ["A", "B", "C", "/G2A", "/G2B", "G1", "/Y7", "GND", "/Y6", "/Y5", "/Y4", "/Y3", "/Y2", "/Y1", "/Y0", "VCC"], "pins": {"A": "IR5", "B": "IR6", "C": "GND", "/G2A": "GND", "/G2B": "GND", "G1": "VALID32", "/Y7": "NC_U352_Y7", "GND": "GND", "/Y6": "NC_U352_Y6", "/Y5": "NC_U352_Y5", "/Y4": "NC_U352_Y4", "/Y3": "GROUP3_N", "/Y2": "NC_U352_Y2", "/Y1": "GROUP1_N", "/Y0": "GROUP0_N", "VCC": "VCC"}},
+    {"ref": "U353", "model": "74HC138", "section": "decode", "part_id": "C6818", "mpn": "SN74HC138DR", "footprint": "D0016A", "physical": ["A", "B", "C", "/G2A", "/G2B", "G1", "/Y7", "GND", "/Y6", "/Y5", "/Y4", "/Y3", "/Y2", "/Y1", "/Y0", "VCC"], "pins": {"A": "IR2", "B": "IR3", "C": "IR4", "/G2A": "GROUP0_N", "/G2B": "GND", "G1": "VCC", "/Y7": "NC_U353_Y7", "GND": "GND", "/Y6": "NC_U353_Y6", "/Y5": "OP17_N", "/Y4": "OP13_N", "/Y3": "OP0F_N", "/Y2": "NC_U353_Y2", "/Y1": "NC_U353_Y1", "/Y0": "OP03_N", "VCC": "VCC"}},
+    {"ref": "U354", "model": "74HC138", "section": "decode", "part_id": "C6818", "mpn": "SN74HC138DR", "footprint": "D0016A", "physical": ["A", "B", "C", "/G2A", "/G2B", "G1", "/Y7", "GND", "/Y6", "/Y5", "/Y4", "/Y3", "/Y2", "/Y1", "/Y0", "VCC"], "pins": {"A": "IR2", "B": "IR3", "C": "IR4", "/G2A": "GROUP1_N", "/G2B": "GND", "G1": "VCC", "/Y7": "NC_U354_Y7", "GND": "GND", "/Y6": "NC_U354_Y6", "/Y5": "OP37_N", "/Y4": "OP33_N", "/Y3": "OP2F_N", "/Y2": "NC_U354_Y2", "/Y1": "NC_U354_Y1", "/Y0": "OP23_N", "VCC": "VCC"}},
+    {"ref": "U355", "model": "74HC138", "section": "decode", "part_id": "C6818", "mpn": "SN74HC138DR", "footprint": "D0016A", "physical": ["A", "B", "C", "/G2A", "/G2B", "G1", "/Y7", "GND", "/Y6", "/Y5", "/Y4", "/Y3", "/Y2", "/Y1", "/Y0", "VCC"], "pins": {"A": "IR2", "B": "IR3", "C": "IR4", "/G2A": "GROUP3_N", "/G2B": "GND", "G1": "VCC", "/Y7": "NC_U355_Y7", "GND": "GND", "/Y6": "NC_U355_Y6", "/Y5": "NC_U355_Y5", "/Y4": "OP73_N", "/Y3": "OP6F_N", "/Y2": "NC_U355_Y2", "/Y1": "OP67_N", "/Y0": "OP63_N", "VCC": "VCC"}}
+  ],
+  "passives": [
+    {"part_id": "C14663", "mpn": "CC0603KRX7R9BB104", "footprint": "0603", "ref": "C351", "model": "100nF", "section": "bypass", "pins": {"1": "VCC", "2": "GND"}, "near": "U351"},
+    {"part_id": "C14663", "mpn": "CC0603KRX7R9BB104", "footprint": "0603", "ref": "C352", "model": "100nF", "section": "bypass", "pins": {"1": "VCC", "2": "GND"}, "near": "U352"},
+    {"part_id": "C14663", "mpn": "CC0603KRX7R9BB104", "footprint": "0603", "ref": "C353", "model": "100nF", "section": "bypass", "pins": {"1": "VCC", "2": "GND"}, "near": "U353"},
+    {"part_id": "C14663", "mpn": "CC0603KRX7R9BB104", "footprint": "0603", "ref": "C354", "model": "100nF", "section": "bypass", "pins": {"1": "VCC", "2": "GND"}, "near": "U354"},
+    {"part_id": "C14663", "mpn": "CC0603KRX7R9BB104", "footprint": "0603", "ref": "C355", "model": "100nF", "section": "bypass", "pins": {"1": "VCC", "2": "GND"}, "near": "U355"}
+  ],
+  "ports": {"inputs": ["IR0", "IR1", "IR2", "IR3", "IR4", "IR5", "IR6"], "outputs": ["OP03_N", "OP0F_N", "OP13_N", "OP17_N", "OP23_N", "OP2F_N", "OP33_N", "OP37_N", "OP63_N", "OP67_N", "OP6F_N", "OP73_N"], "inout": []}
+}

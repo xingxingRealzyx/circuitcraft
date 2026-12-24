@@ -1,8 +1,9 @@
+mod rv32_cli;
 use circuitcraft::{Backend, study};
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage: circuitcraft <solve|check> [--matrix auto|dense|sparse] <file.cir|->\n       circuitcraft <study|check-study> [--matrix auto|dense|sparse] <request.json|->\nWrites a result or validation JSON report to stdout.";
+const USAGE: &str = "Usage: circuitcraft <solve|check> [--matrix auto|dense|sparse] <file.cir|->\n       circuitcraft <study|check-study> [--matrix auto|dense|sparse] <request.json|->\n       circuitcraft rv32 <project.json>\nWrites a result or validation JSON report to stdout.";
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -15,6 +16,7 @@ fn run() -> Result<(), String> {
             println!("{USAGE}");
             return Ok(());
         }
+        [cmd, path] if cmd == "rv32" => return rv32_cli::run(path.as_ref()),
         [cmd, path] => (cmd, path, Backend::Auto),
         [cmd, flag, value, path] if flag == "--matrix" => {
             let backend = match value.to_str() {

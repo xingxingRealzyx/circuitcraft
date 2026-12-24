@@ -1,0 +1,126 @@
+{
+  "format": "craft.digital.timing/1",
+  "revision": 1,
+  "scope": "TI datasheet limits for the parts in 74xx.json. The quoted range is common to all parts. A wider vendor rating may cover this range. Max delay paths are in ns, setup/hold/pulse values are minimum required ns. Only output timing uses the quoted load. No minimum propagation data, board delay, skew, hazard, or mixed-load analysis.",
+  "vcc_v": 4.5,
+  "output_load_pf": 50,
+  "ambient_c": [
+    -40,
+    85
+  ],
+  "models": {
+    "74HC283": {
+      "part_id": "C543032",
+      "revision": "SCHS176E",
+      "pages": [
+        6
+      ],
+      "max_ns": {
+        "cin_s0": 40,
+        "cin_s1": 45,
+        "cin_s2": 49,
+        "cin_s3": 58,
+        "cin_cout": 49,
+        "ab_cout": 49,
+        "ab_s": 53
+      }
+    },
+    "74HC86": {
+      "part_id": "C6763",
+      "revision": "SCLS100F",
+      "pages": [
+        6,
+        8
+      ],
+      "max_ns": {
+        "ab_y": 25
+      }
+    },
+    "74HC08": {
+      "part_id": "C337768",
+      "revision": "SCLS081J",
+      "pages": [
+        6,
+        8
+      ],
+      "max_ns": {
+        "ab_y": 25
+      }
+    },
+    "74HC32": {
+      "part_id": "C6838",
+      "revision": "SCLS200F",
+      "pages": [
+        6
+      ],
+      "max_ns": {
+        "ab_y": 25
+      }
+    },
+    "74HC04": {
+      "part_id": "C6811",
+      "revision": "SCLS078H",
+      "pages": [
+        6,
+        8
+      ],
+      "max_ns": {
+        "a_y": 24
+      }
+    },
+    "74HC157": {
+      "part_id": "C6823",
+      "revision": "SCLS113F",
+      "pages": [
+        5
+      ],
+      "max_ns": {
+        "ab_y": 38,
+        "sel_y": 38,
+        "g_y": 34
+      }
+    },
+    "74HC138": {
+      "part_id": "C6818",
+      "revision": "SCLS107G",
+      "pages": [
+        7
+      ],
+      "max_ns": {
+        "abc_y": 45,
+        "enable_y": 39
+      }
+    },
+    "74HC574": {
+      "part_id": "C10097",
+      "revision": "SCLS148H",
+      "pages": [
+        5,
+        6
+      ],
+      "max_ns": {
+        "clk_q": 45,
+        "enable": 38,
+        "disable": 38
+      },
+      "required_ns": {
+        "setup": 25,
+        "hold": 5,
+        "clock_high": 20,
+        "clock_low": 20
+      }
+    },
+    "74HC245": {
+      "part_id": "C10093",
+      "revision": "SCLS131F",
+      "pages": [
+        6
+      ],
+      "max_ns": {
+        "data": 26,
+        "enable": 58,
+        "disable": 50
+      }
+    }
+  }
+}
