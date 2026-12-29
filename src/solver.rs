@@ -4,6 +4,7 @@ mod channel;
 mod charge;
 mod devices;
 mod junction;
+mod lines;
 pub(crate) mod noise;
 mod returns;
 mod transient;
@@ -15,7 +16,7 @@ use num_complex::Complex64 as C;
 use std::f64::consts::TAU;
 
 pub(crate) const TEMP_C: f64 = 27.0;
-const VT: f64 = (TEMP_C + 273.15) * 1.380649e-23 / 1.602176634e-19;
+pub(crate) const VT: f64 = (TEMP_C + 273.15) * 1.380649e-23 / 1.602176634e-19;
 const MAX_ITERATIONS: usize = 100;
 
 pub(crate) struct Solver<'a> {
@@ -26,15 +27,19 @@ pub(crate) struct Solver<'a> {
     // First public branch unknown per element. Used for devices with a
     // branch equation in stamping, terminal currents and noise injections.
     branches: Vec<usize>,
+    has_sine: bool,
+    lines: Vec<lines::Line>,
+    behaviors: Vec<&'a Element>,
     nonlinear: Vec<&'a Element>,
     amps: Vec<(&'a Element, usize)>,
-    capacitors: Vec<Capacitor>,
+    capacitors: Vec<Capacitor<'a>>,
     charges: Vec<charge::Charge<'a>>,
 }
 
 // Both explicit capacitors and MOS overlaps use one branch unknown per
 // distinct capacitance so TR-BDF2 can recover its previous displacement current.
-struct Capacitor {
+struct Capacitor<'a> {
+    linear_drive: Option<(&'a Source, f64)>,
     p: usize,
     n: usize,
     farads: f64,
@@ -42,7 +47,7 @@ struct Capacitor {
     drain_owner: Option<usize>,
 }
 
-impl Capacitor {
+impl Capacitor<'_> {
     fn voltage(&self, x: &[C]) -> C {
         x[self.p] - x[self.n]
     }
@@ -52,6 +57,22 @@ impl Capacitor {
         let (rate, history) = mode.companion(self.farads, |x| self.voltage(x), |x| x[k]);
         a.add(self.p, k, 1.);
         a.add(self.n, k, -1.);
+        // An independent PWL source in parallel prescribes the voltage
+        // exactly. Use the incoming segment slope at an edge. This avoids
+        // forming and subtracting large C/h terms at a tiny internal step.
+        if let (Mode::Time(t, _), Some((source, sign))) = (mode, self.linear_drive) {
+            let j = source.pwl.partition_point(|&(time, _)| time < t);
+            let current = if j > 0 && j < source.pwl.len() {
+                let (t0, v0) = source.pwl[j - 1];
+                let (t1, v1) = source.pwl[j];
+                sign * self.farads * ((v1 - v0) / (t1 - t0))
+            } else {
+                0.
+            };
+            a.add(k, k, 1.);
+            a.rhs(k, current);
+            return;
+        }
         a.add(k, self.p, -rate);
         a.add(k, self.n, rate);
         a.add(k, k, 1.);
@@ -92,6 +113,8 @@ impl Mode<'_> {
         match self {
             Self::Ac(..) => s.ac,
             Self::Dc(swept, value) if name == swept => C::from(value),
+            Self::Time(t, _) if s.sine.is_some() => C::from(s.sine.unwrap().value(t)),
+            Self::Time(t, _) if s.pulse.is_some() => C::from(s.pulse.unwrap().value(t)),
             Self::Time(t, _) if !s.pwl.is_empty() => {
                 let j = s.pwl.partition_point(|&(time, _)| time < t);
                 let v = match j {
@@ -151,7 +174,7 @@ impl Element {
 
 impl Diode {
     fn current_and_slope(self, voltage: f64) -> Result<(f64, f64), String> {
-        let thermal = self.n * VT;
+        let thermal = self.n * self.vt;
         let normalized = voltage / thermal;
         let current = self.is * normalized.exp_m1();
         let slope = self.is * normalized.exp() / thermal;
@@ -166,15 +189,50 @@ impl<'a> Solver<'a> {
     pub fn new(circuit: &'a Circuit, backend: Backend) -> Result<Self, String> {
         let mut labels: Vec<_> = circuit.nodes.iter().map(|n| format!("V({n})")).collect();
         let mut nonlinear = Vec::new();
+        let mut lines = Vec::new();
+        let mut behaviors = Vec::new();
         let mut amps = Vec::new();
         let mut capacitors = Vec::new();
+        let mut drives = std::collections::HashMap::new();
+        for e in &circuit.elements {
+            if let Kind::V(s) = &e.kind
+                && !s.pwl.is_empty()
+                && s.initial_value() == s.dc
+            {
+                drives.insert((e.p, e.n), (s, 1.));
+                drives.insert((e.n, e.p), (s, -1.));
+            }
+        }
         let mut branches = Vec::with_capacity(circuit.elements.len());
         for e in &circuit.elements {
             branches.push(labels.len());
             match &e.kind {
-                Kind::E { .. } | Kind::V(_) | Kind::C(_) | Kind::L(_) => {
+                Kind::T { p2, n2, z, delay } => {
+                    lines.push(lines::Line::new(
+                        (e.p, e.n),
+                        (*p2, *n2),
+                        labels.len(),
+                        *z,
+                        *delay,
+                    ));
+                    labels.push(format!("I({})", e.name));
+                    labels.push(format!("I2({})", e.name));
+                }
+                Kind::Behavior { voltage, .. } => {
+                    behaviors.push(e);
+                    if *voltage {
+                        labels.push(format!("I({})", e.name))
+                    }
+                }
+                Kind::H { .. }
+                | Kind::Initial(_)
+                | Kind::E { .. }
+                | Kind::V(_)
+                | Kind::C(_)
+                | Kind::L(_) => {
                     if let Kind::C(farads) = e.kind {
                         capacitors.push(Capacitor {
+                            linear_drive: drives.get(&(e.p, e.n)).copied(),
                             p: e.p,
                             n: e.n,
                             farads,
@@ -184,7 +242,7 @@ impl<'a> Solver<'a> {
                     }
                     labels.push(format!("I({})", e.name))
                 }
-                Kind::D(_) | Kind::Q { .. } | Kind::M { .. } => nonlinear.push(e),
+                Kind::S { .. } | Kind::D(_) | Kind::Q { .. } | Kind::M { .. } => nonlinear.push(e),
                 Kind::A { .. } => {
                     amps.push((e, labels.len()));
                     labels.push(format!("I({})", e.name));
@@ -205,6 +263,7 @@ impl<'a> Solver<'a> {
                 {
                     if farads > 0. && p != gate {
                         capacitors.push(Capacitor {
+                            linear_drive: drives.get(&(p, gate)).copied(),
                             p,
                             n: gate,
                             farads,
@@ -222,6 +281,12 @@ impl<'a> Solver<'a> {
             cache: Cache::default(),
             labels,
             branches,
+            has_sine: circuit
+                .elements
+                .iter()
+                .any(|e| matches!(&e.kind, Kind::V(s)|Kind::I(s) if s.sine.is_some())),
+            lines,
+            behaviors,
             nonlinear,
             amps,
             capacitors,
@@ -229,8 +294,16 @@ impl<'a> Solver<'a> {
         })
     }
 
+    pub(crate) fn current_unknown(&self, index: usize) -> bool {
+        index >= self.circuit.nodes.len()
+            && !self
+                .amps
+                .iter()
+                .any(|(_, k)| index == k + 1 || index == k + 2)
+    }
+
     pub fn needs_ac_bias(&self) -> bool {
-        !self.nonlinear.is_empty() || !self.amps.is_empty()
+        !self.nonlinear.is_empty() || !self.amps.is_empty() || !self.behaviors.is_empty()
     }
 
     pub fn check_returns(&self, ac: bool) -> Result<(), String> {
@@ -246,10 +319,10 @@ impl<'a> Solver<'a> {
         mode: Mode<'_>,
         guess: &[C],
         first: bool,
-        seed_mos: bool,
+        seed_conductance: bool,
     ) -> Result<Vec<C>, String> {
         let mut a = Matrix::new(self.matrix);
-        self.stamp(&mut a, mode, guess, first, seed_mos)?;
+        self.stamp(&mut a, mode, guess, first, seed_conductance)?;
         a.solve(&self.labels, &self.cache)
     }
 
@@ -259,15 +332,54 @@ impl<'a> Solver<'a> {
         mode: Mode<'_>,
         guess: &[C],
         first: bool,
-        seed_mos: bool,
+        seed_conductance: bool,
     ) -> Result<(), String> {
+        for line in &self.lines {
+            line.stamp(a, mode)?;
+        }
         for (e, &branch) in self.circuit.elements.iter().zip(&self.branches) {
             let (p, n) = (e.p, e.n);
             let (g, offset) = match &e.kind {
+                Kind::T { .. } => continue,
+                Kind::Behavior { voltage, expr } => {
+                    let (value, gradient) = expr
+                        .eval(guess)
+                        .map_err(|s| format!("line {} ({}): {s}", e.line, e.name))?;
+                    let bias = if matches!(mode, Mode::Ac(..)) {
+                        0.
+                    } else {
+                        value - gradient.iter().map(|&(i, g)| guess[i].re * g).sum::<f64>()
+                    };
+                    if *voltage {
+                        a.add(p, branch, 1.);
+                        a.add(n, branch, -1.);
+                        a.add(branch, p, 1.);
+                        a.add(branch, n, -1.);
+                        for (i, g) in gradient {
+                            a.add(branch, i, -g);
+                        }
+                        a.rhs(branch, bias);
+                    } else {
+                        for (i, g) in gradient {
+                            a.add(p, i, g);
+                            a.add(n, i, -g);
+                        }
+                        a.rhs(p, -bias);
+                        a.rhs(n, bias);
+                    }
+                    continue;
+                }
                 Kind::R(r) => (1.0 / r, C::ZERO),
+                Kind::G { plus, minus, gain } => {
+                    a.add(p, *plus, *gain);
+                    a.add(p, *minus, -*gain);
+                    a.add(n, *plus, -*gain);
+                    a.add(n, *minus, *gain);
+                    continue;
+                }
                 Kind::I(s) => (0.0, mode.source(&e.name, s)),
                 Kind::C(_) => continue, // Stamped with internal branches below.
-                Kind::D(_) | Kind::Q { .. } | Kind::M { .. } => {
+                Kind::S { .. } | Kind::D(_) | Kind::Q { .. } | Kind::M { .. } => {
                     let (main, extra) = e
                         .flows(guess)
                         .map_err(|s| format!("line {} ({}): {s}", e.line, e.name))?;
@@ -276,9 +388,9 @@ impl<'a> Solver<'a> {
                     if let Some(flow) = extra {
                         flow.stamp(a, guess, ac);
                     }
-                    // A floating, initially off MOS pair can prevent the first
-                    // Newton step. A temporary D-S conductance only seeds it.
-                    if seed_mos && matches!(e.kind, Kind::M { .. }) {
+                    // An off MOS or cold junction can be nearly singular at zero bias.
+                    // Only seed Newton. Convergence requires the unmodified circuit.
+                    if seed_conductance && matches!(e.kind, Kind::M { .. } | Kind::D(_)) {
                         (1e-6, C::ZERO)
                     } else {
                         continue;
@@ -321,6 +433,18 @@ impl<'a> Solver<'a> {
                     // The branch equation is av * (Vp - Vn) + ai * I = rhs.
                     let k = branch;
                     let (av, ai, rhs) = match kind {
+                        Kind::Initial(value) => {
+                            if matches!(mode, Mode::Bias) {
+                                (C::ONE, C::ZERO, C::from(*value))
+                            } else {
+                                a.add(k, k, 1.);
+                                continue;
+                            }
+                        }
+                        Kind::H { index, gain, .. } => {
+                            a.add(k, self.branches[*index], -*gain);
+                            (C::ONE, C::ZERO, C::ZERO)
+                        }
                         Kind::V(s) => (C::ONE, C::ZERO, mode.source(&e.name, s)),
                         Kind::E { plus, minus, gain } => {
                             a.add(k, *plus, -gain);
@@ -376,7 +500,7 @@ impl<'a> Solver<'a> {
                         && self
                             .nonlinear
                             .iter()
-                            .any(|e| matches!(e.kind, Kind::M { .. })) =>
+                            .any(|e| matches!(e.kind, Kind::M { .. } | Kind::D(_))) =>
                 {
                     // The temporary shunt may imply huge forward junction
                     // voltages. Apply the normal limiter to that guess too.
@@ -414,6 +538,20 @@ impl<'a> Solver<'a> {
                     for charge in &self.charges {
                         converged &= charge.consistent(history, &x, &next)?;
                     }
+                }
+                for e in &self.behaviors {
+                    let Kind::Behavior { expr, voltage } = &e.kind else {
+                        unreachable!()
+                    };
+                    let (value, grad) = expr.eval(&x)?;
+                    let actual = expr.eval(&next)?.0;
+                    let estimated = value
+                        + grad
+                            .iter()
+                            .map(|&(i, g)| g * (next[i] - x[i]).re)
+                            .sum::<f64>();
+                    let floor = if *voltage { 1e-10 } else { 1e-12 };
+                    converged &= (actual - estimated).abs() <= floor + 1e-9 * actual.abs();
                 }
                 for &(e, k) in &self.amps {
                     let Kind::A {
@@ -454,9 +592,19 @@ impl<'a> Solver<'a> {
             .zip(&self.branches)
             .map(|(e, &branch)| {
                 let current = match &e.kind {
+                    Kind::Behavior {
+                        voltage: false,
+                        expr,
+                    } => match mode {
+                        Mode::Ac(_, bias) => {
+                            expr.eval(bias)?.1.into_iter().map(|(i, g)| x[i] * g).sum()
+                        }
+                        _ => C::from(expr.eval(x)?.0),
+                    },
                     Kind::I(s) => mode.source(&e.name, s),
+                    Kind::G { plus, minus, gain } => (x[*plus] - x[*minus]) * *gain,
                     Kind::R(r) => e.voltage(x) / *r,
-                    Kind::D(_) | Kind::M { .. } | Kind::Q { .. } => {
+                    Kind::S { .. } | Kind::D(_) | Kind::M { .. } | Kind::Q { .. } => {
                         let (bias, ac) = match mode {
                             Mode::Ac(_, bias) => (bias, true),
                             _ => (x, false),

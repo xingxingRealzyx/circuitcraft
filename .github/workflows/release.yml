@@ -44,6 +44,13 @@ jobs:
 
       - name: Test Rust implementation
         run: cargo test --locked
+      - name: Test standalone simulations and offline adapters
+        run: |
+          python3 -B -m unittest discover -s tests -p 'test_*.py'
+          MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --locked --release
+          for matrix in auto sparse; do
+            python3 -B tools/verify_advanced.py --bin target/release/circuitcraft --matrix "$matrix"
+          done
       - name: Build, sign and test the extracted archive
         env:
           VERSION: ${{ steps.version.outputs.version }}

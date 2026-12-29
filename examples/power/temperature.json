@@ -1,0 +1,5 @@
+{
+  "netlist":"Junction temperature at 1 mA\nIset 0 anode 1m\nD1 anode 0 rect\n.model rect D(IS=10f N=1 RS=0.3 EG=1.11 XTI=3)\n.op\n.end",
+  "target":"anode",
+  "study":{"kind":"temperature","temperatures_c":[-40,0,27,60,85,125],"probe":"voltage","measure":"last","lower":0.45,"upper":0.8}
+}

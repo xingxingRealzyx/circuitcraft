@@ -1,0 +1,14 @@
+{
+  "netlist": "Fixed PWM synchronous buck, 5 V to nominal 2.4 V, 500 kHz\nVIN bus 0 5\nVDRV gate 0 PULSE(0 1 0 1n 1n 999n 2u)\nS1 bus sw gate 0 hs\nS2 sw 0 gate 0 ls\n.model hs VSWITCH(RON=30m ROFF=10k VON=0.95 VOFF=0.05)\n.model ls VSWITCH(RON=30m ROFF=10k VON=0.05 VOFF=0.95)\nL1 sw mid 10u\nRcu mid out 50m\nRser out cap 25m\nC1 cap 0 4.7u\nRload out 0 2.5\nIstep out 0 PWL(0 0 100u 0 102u 0.24)\n.tran 10n 350u\n.end\n",
+  "period_s": 2e-06,
+  "voltage": "out",
+  "current": "L1",
+  "target_v": 2.4,
+  "voltage_tolerance_v": 0.0001,
+  "current_tolerance_a": 0.0001,
+  "max_mean_error_v": 0.03,
+  "max_ripple_v": 0.02,
+  "max_abs_current_a": 1.5,
+  "max_peak_v": 2.7,
+  "max_peak_current_a": 1.7
+}

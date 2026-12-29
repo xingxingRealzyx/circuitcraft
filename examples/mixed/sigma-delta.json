@@ -1,0 +1,11 @@
+{
+  "netlist": "First-order one-bit converter with a leaky RC integrator\nVin input 0 DC 0 PWL(0 0 10u 0.25 2560u 0.25 2570u 0.75)\nVdac fb 0 DC 0\nEerror diff 0 input fb 1\nRint diff accum 10k\nCint accum 0 1u\n.tran 10u 5120u\n.end",
+  "period_s": 0.00001,
+  "transition_s": 0.0000005,
+  "inputs": [
+    {"name": "bit", "node": "accum", "low_v": 0.0, "high_v": 0.0}
+  ],
+  "outputs": [
+    {"source": "Vdac", "signal": "bit", "low": 0.0, "high": 1.0}
+  ]
+}

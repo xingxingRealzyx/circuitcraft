@@ -1,0 +1,24 @@
+Generic closed-loop synchronous buck bench
+V1 in 0 PWL(0 0 100u 5)
+C1 in 0 10u
+C2 out 0 22u
+L1 sw tap 2.2u
+Vsense tap out 0
+R1 out pg 100k
+Rload out 0 11
+Irelease 0 out PWL(0 0 500u 0 502u 150m 620u 150m 622u 0)
+Vref ref 0 PWL(0 0 110u 0 260u 3.3)
+Vtri ramp 0 PULSE(0 1 0 623n 1n 1n 625n)
+H1 amp 0 Vsense 1
+Eerr err 0 out ref -1
+G1 0 integral err 0 100m
+Cint integral 0 1u
+Rint integral 0 1meg
+Eduty ctl 0 VALUE={LIMIT((V(ref)+4*V(err)-1.3*V(amp)+V(integral))/MAX(4.9,V(in)),0,0.98)}
+Edrv gate 0 VALUE={IF(V(ref)>0,V(ctl)-V(ramp),-1)}
+S1 in sw gate 0 hs
+S2 sw 0 gate 0 ls
+.model hs VSWITCH(RON=40m ROFF=1k VON=0.01 VOFF=-0.01)
+.model ls VSWITCH(RON=40m ROFF=1k VON=-0.01 VOFF=0.01)
+.tran 20n 800u
+.end

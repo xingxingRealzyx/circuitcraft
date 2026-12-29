@@ -1,9 +1,7 @@
 //! Independent current and voltage generators evaluated at the DC operating point.
 use super::{BTreeSet, C, Generator, Kind, Solver};
 use crate::circuit::Flicker;
-use crate::solver::TEMP_C;
 
-const FOUR_KT: f64 = 4. * 1.380_649e-23 * (TEMP_C + 273.15);
 const TWO_Q: f64 = 2. * 1.602_176_634e-19;
 
 fn flicker(model: Flicker, current: f64) -> f64 {
@@ -21,11 +19,12 @@ impl Solver<'_> {
         warnings: &mut BTreeSet<&'static str>,
     ) -> Result<Vec<Generator<'_>>, String> {
         let mut sources = Vec::new();
+        let four_kt = 4. * 1.380_649e-23 * (self.circuit.temperature_c + 273.15);
         for (e, &k) in self.circuit.elements.iter().zip(&self.branches) {
             let mut add = |port, mechanism, power_at_1hz: f64, exponent| {
                 if power_at_1hz != 0. {
                     sources.push(Generator {
-                        element: &e.name,
+                        element: e.name.strip_prefix("@Rs:").unwrap_or(&e.name),
                         mechanism,
                         port,
                         power_at_1hz,
@@ -37,7 +36,25 @@ impl Solver<'_> {
             };
             let port = (e.p, e.n);
             match e.kind {
-                Kind::R(r) => add(port, "thermal", FOUR_KT / r, 0.),
+                Kind::S { plus, minus, model } => {
+                    let g = model.conductance((bias[plus] - bias[minus]).re).0;
+                    add(port, "thermal", four_kt * g, 0.);
+                }
+                Kind::G { .. }
+                | Kind::Behavior { .. }
+                | Kind::Initial(_)
+                | Kind::T { .. }
+                | Kind::H { .. } => {}
+                Kind::R(r) => add(
+                    port,
+                    if e.name.starts_with("@Rs:") {
+                        "series_thermal"
+                    } else {
+                        "thermal"
+                    },
+                    four_kt / r,
+                    0.,
+                ),
                 Kind::D(model) => {
                     let i = e.flows(bias)?.0.current();
                     add(port, "shot", TWO_Q * i.abs(), 0.);
@@ -58,7 +75,7 @@ impl Solver<'_> {
                 Kind::M { gate, model, .. } => {
                     let flow = e.flows(bias)?.0;
                     let gm = flow.transconductance().abs();
-                    add(port, "channel_thermal", FOUR_KT * (2. / 3.) * gm, 0.);
+                    add(port, "channel_thermal", four_kt * (2. / 3.) * gm, 0.);
                     // The long-channel saturation noise law is only an
                     // approximation when the channel is in its linear region.
                     let overdrive_at =

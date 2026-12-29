@@ -6,6 +6,17 @@ CircuitCraft is a Rust library and command-line circuit solver. It reads a docum
 
 The development CLI supports [RV32 and 74HC functional simulation](docs/digital.md). The [TTL32 example](examples/ttl32/) runs a bare-metal program on an autonomous 74HC pin netlist. The [64 MiB SRAM and parallel NOR configuration](examples/ttl32/README.md#linux-扩展板) runs the no-MMU Linux kernel on the pin netlist. The 500 kHz dual-read board reaches a Buildroot shell with a 20 Hz kernel and the original root filesystem. The pinned 100 Hz image still stalls in the periodic timer handler. The optional [peripheral board](examples/ttl32/PERIPHERALS.md) adds 32 GPIO lines, SPI storage, I²C, PS/2 keyboard input and a VGA daughterboard. The Rust functional simulator runs separately.
 
+## Development CLI
+
+Build the current source for the commands below. The released 0.6.0 preview and desktop integration have separate feature sets.
+
+- [Power and probes](docs/power.md) covers SIN and PULSE, voltage-controlled switches, lossless T lines, G and H sources, transient initial voltages and `periodic` forced settling. Use `check-trace` and `trace` to save selected transient probes.
+- [Subcircuits](docs/subcircuits.md) support scoped parameters, continuations and [memoryless E/G expressions](docs/behavior.md). [Model validation](docs/vendor-startup.md) separates native results from an optional external ngspice reference.
+- [Parameter studies](docs/study.md) include active instance variations, a temperature grid and integrated noise. Temperature affects specified passive coefficients, junction conduction and thermal noise. MOS channel parameters and amplifier characteristics stay fixed.
+- [Mixed transients](docs/mixed.md) sample the analog solution and feed clocked logic back through finite-slope sources. [Spectrum](docs/spectrum.md) measures FFT bins and THD. [Stability](docs/stability.md) estimates margins from an explicitly opened feedback loop.
+
+Run `python3 -B tools/verify_advanced.py --bin target/release/circuitcraft` after building. Use `--matrix sparse` to repeat with the sparse backend.
+
 ## Solve your first circuit
 
 For the Apple silicon preview, follow the [installation guide](INSTALL.md). To build the CLI from source on macOS or Linux, use Git and Rust 1.88 or newer with Cargo. The first build fetches the dependencies pinned in `Cargo.lock`.

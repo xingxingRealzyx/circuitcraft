@@ -1,0 +1,466 @@
+//! Memoryless E/G VALUE expressions. The arena is in postorder and each
+//! operand has exactly one parent. Only the selected IF arm is evaluated.
+use crate::parser::{identifier, number};
+use num_complex::Complex64;
+
+const MAX_TERMS: usize = 256;
+const MAX_DEPTH: usize = 32;
+const MAX_BYTES: usize = 16 * 1024;
+
+type Res<T> = Result<T, String>;
+type Id = usize;
+type Gradient = Vec<(usize, f64)>;
+
+#[derive(Debug, Clone, Copy)]
+enum Op {
+    Add,
+    Sub,
+    Mul,
+    Div,
+    Min,
+    Max,
+    Lt,
+    Le,
+    Gt,
+    Ge,
+    Eq,
+    Ne,
+    And,
+    Or,
+    Xor,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Term {
+    Literal(f64),
+    Voltage(usize),
+    Neg(Id),
+    Binary(Op, Id, Id),
+    If(Id, Id, Id),
+    Limit(Id, Id, Id),
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct Expr(Vec<Term>);
+
+struct Parser<'a, F> {
+    rest: &'a str,
+    node: F,
+    terms: Vec<Term>,
+}
+
+/// Bind each voltage probe during parsing, including probes in inactive arms.
+/// Numeric parameters must already have been expanded by the caller.
+pub(crate) fn parse(raw: &str, node: impl FnMut(&str) -> Res<usize>) -> Res<Expr> {
+    if raw.len() > MAX_BYTES || !raw.is_ascii() {
+        return Err("VALUE needs at most 16384 ASCII bytes".into());
+    }
+    let mut p = Parser {
+        rest: raw.trim(),
+        node,
+        terms: Vec::new(),
+    };
+    p.take("=");
+    p.need("{")?;
+    p.expr(1, 0)?;
+    p.need("}")?;
+    if !p.rest.is_empty() {
+        return Err("unexpected text after VALUE expression".into());
+    }
+    Ok(Expr(p.terms))
+}
+
+impl<'a, F: FnMut(&str) -> Res<usize>> Parser<'a, F> {
+    fn take(&mut self, token: &str) -> bool {
+        if let Some(s) = self.rest.strip_prefix(token) {
+            self.rest = s.trim_start();
+            true
+        } else {
+            false
+        }
+    }
+
+    fn need(&mut self, token: &str) -> Res<()> {
+        if self.take(token) {
+            Ok(())
+        } else {
+            Err(format!("expected '{token}' in VALUE expression"))
+        }
+    }
+
+    fn push(&mut self, term: Term) -> Res<Id> {
+        if self.terms.len() >= MAX_TERMS {
+            return Err("VALUE expression exceeds term budget".into());
+        }
+        let id = self.terms.len();
+        self.terms.push(term);
+        Ok(id)
+    }
+
+    fn word(&mut self, len: usize) -> &'a str {
+        let (word, tail) = self.rest.split_at(len);
+        self.rest = tail.trim_start();
+        word
+    }
+
+    // Numeric suffixes use the flat deck parser, with optional V or A units.
+    fn literal(&mut self) -> Res<Id> {
+        let mut it = self.rest.bytes().peekable();
+        while it.next_if(|c| c.is_ascii_digit() || *c == b'.').is_some() {}
+        if it.next_if(|c| matches!(c, b'e' | b'E')).is_some() {
+            it.next_if(|c| matches!(c, b'+' | b'-'));
+            while it.next_if(u8::is_ascii_digit).is_some() {}
+        }
+        while it.next_if(u8::is_ascii_alphabetic).is_some() {}
+        let s = self.word(self.rest.len() - it.len());
+        let value = number(s.strip_suffix(['v', 'V', 'a', 'A']).unwrap_or(s))?;
+        self.push(Term::Literal(value))
+    }
+
+    fn voltage(&mut self) -> Res<Id> {
+        let len = self
+            .rest
+            .find(|c: char| c.is_ascii_whitespace() || matches!(c, ',' | ')'))
+            .unwrap_or(self.rest.len());
+        let name = self.word(len);
+        if !identifier(name) || name.len() > 1024 {
+            return Err("invalid node name in VALUE voltage".into());
+        }
+        let id = if name == "0" { 0 } else { (self.node)(name)? };
+        self.push(Term::Voltage(id))
+    }
+
+    fn function(&mut self, depth: usize) -> Res<Id> {
+        let len = self
+            .rest
+            .bytes()
+            .take_while(u8::is_ascii_alphabetic)
+            .count();
+        let name = self.word(len).to_ascii_lowercase();
+        self.need("(")?;
+        if name == "v" {
+            let a = self.voltage()?;
+            let v = if self.take(",") {
+                let b = self.voltage()?;
+                self.push(Term::Binary(Op::Sub, a, b))?
+            } else {
+                a
+            };
+            self.need(")")?;
+            return Ok(v);
+        }
+        if !matches!(name.as_str(), "if" | "limit" | "min" | "max") {
+            return Err(format!("unsupported VALUE function '{name}'"));
+        }
+        let a = self.expr(1, depth + 1)?;
+        self.need(",")?;
+        let b = self.expr(1, depth + 1)?;
+        let term = match name.as_str() {
+            "min" => Term::Binary(Op::Min, a, b),
+            "max" => Term::Binary(Op::Max, a, b),
+            _ => {
+                self.need(",")?;
+                let c = self.expr(1, depth + 1)?;
+                if name == "if" {
+                    Term::If(a, b, c)
+                } else {
+                    Term::Limit(a, b, c)
+                }
+            }
+        };
+        self.need(")")?;
+        self.push(term)
+    }
+
+    fn expr(&mut self, min_prec: u8, depth: usize) -> Res<Id> {
+        if depth > MAX_DEPTH {
+            return Err("VALUE expression nesting exceeds 32".into());
+        }
+        let mut lhs = match self.rest.as_bytes().first().copied() {
+            Some(b'+' | b'-') => {
+                let neg = self.word(1) == "-";
+                let arg = self.expr(8, depth + 1)?;
+                if neg { self.push(Term::Neg(arg))? } else { arg }
+            }
+            Some(b'(' | b'{') => {
+                let close = if self.word(1) == "(" { ")" } else { "}" };
+                let arg = self.expr(1, depth + 1)?;
+                self.need(close)?;
+                arg
+            }
+            Some(b'0'..=b'9' | b'.') => self.literal()?,
+            Some(b'a'..=b'z' | b'A'..=b'Z') => self.function(depth)?,
+            _ => return Err("expected VALUE operand".into()),
+        };
+        while let Some((op, prec, len)) = operator(self.rest) {
+            if prec < min_prec {
+                break;
+            }
+            self.word(len);
+            let rhs = self.expr(prec + 1, depth + 1)?;
+            lhs = self.push(Term::Binary(op, lhs, rhs))?;
+        }
+        Ok(lhs)
+    }
+}
+
+fn operator(s: &str) -> Option<(Op, u8, usize)> {
+    use Op::*;
+    Some(match s.as_bytes() {
+        [b'|', ..] => (Or, 1, 1),
+        [b'^', ..] => (Xor, 2, 1),
+        [b'&', ..] => (And, 3, 1),
+        [b'=', b'=', ..] => (Eq, 4, 2),
+        [b'!', b'=', ..] => (Ne, 4, 2),
+        [b'>', b'=', ..] => (Ge, 5, 2),
+        [b'<', b'=', ..] => (Le, 5, 2),
+        [b'>', ..] => (Gt, 5, 1),
+        [b'<', ..] => (Lt, 5, 1),
+        [b'+', ..] => (Add, 6, 1),
+        [b'-', ..] => (Sub, 6, 1),
+        [b'*', ..] => (Mul, 7, 1),
+        [b'/', ..] => (Div, 7, 1),
+        _ => return None,
+    })
+}
+
+fn apply(op: Op, a: f64, b: f64) -> Res<f64> {
+    use Op::*;
+    Ok(match op {
+        Add => a + b,
+        Sub => a - b,
+        Mul => a * b,
+        Div if b == 0. => return Err("division by zero in VALUE expression".into()),
+        Div => a / b,
+        Min => a.min(b),
+        Max => a.max(b),
+        Ge => f64::from(a >= b),
+        Gt => f64::from(a > b),
+        Le => f64::from(a <= b),
+        Lt => f64::from(a < b),
+        Eq => f64::from(a == b),
+        Ne => f64::from(a != b),
+        And => f64::from(a != 0. && b != 0.),
+        Or => f64::from(a != 0. || b != 0.),
+        Xor => f64::from((a != 0.) ^ (b != 0.)),
+    })
+}
+
+fn limit(v: &[f64], x: Id, a: Id, b: Id) -> Id {
+    let (low, high) = if v[a] <= v[b] { (a, b) } else { (b, a) };
+    if v[x] <= v[low] {
+        low
+    } else if v[x] >= v[high] {
+        high
+    } else {
+        x
+    }
+}
+
+impl Expr {
+    fn value(&self, k: Id, x: &[Complex64], v: &mut [f64]) -> Res<f64> {
+        let y = match self.0[k] {
+            Term::Literal(n) => n,
+            Term::Voltage(0) => 0.,
+            Term::Voltage(i) => x.get(i).ok_or("invalid VALUE voltage index")?.re,
+            Term::Neg(i) => -self.value(i, x, v)?,
+            Term::Binary(op, a, b) => apply(op, self.value(a, x, v)?, self.value(b, x, v)?)?,
+            Term::If(test, a, b) => {
+                let selected = if self.value(test, x, v)? != 0. { a } else { b };
+                self.value(selected, x, v)?
+            }
+            Term::Limit(i, a, b) => {
+                for j in [i, a, b] {
+                    self.value(j, x, v)?;
+                }
+                v[limit(v, i, a, b)]
+            }
+        };
+        if !y.is_finite() {
+            return Err("non-finite VALUE result".into());
+        }
+        v[k] = y;
+        Ok(y)
+    }
+
+    /// Return the real bias value and its sparse Jacobian row. Thresholds
+    /// have zero derivative. IF differentiates its selected arm only.
+    pub(crate) fn eval(&self, x: &[Complex64]) -> Res<(f64, Gradient)> {
+        use Op::*;
+        let mut v = [0.; MAX_TERMS];
+        let mut adj = [0.; MAX_TERMS];
+        let mut gradient = Vec::new();
+        let root = self.0.len() - 1;
+        let value = self.value(root, x, &mut v)?;
+        adj[root] = 1.;
+        for (i, &term) in self.0.iter().enumerate().rev() {
+            let d: f64 = adj[i];
+            if d == 0. {
+                continue;
+            }
+            if !d.is_finite() {
+                return Err("non-finite VALUE derivative".into());
+            }
+            match term {
+                Term::Literal(_) | Term::Voltage(0) => {}
+                Term::Voltage(node) => gradient.push((node, d)),
+                Term::Neg(k) => adj[k] = -d,
+                Term::If(test, a, b) => adj[if v[test] != 0. { a } else { b }] = d,
+                Term::Limit(k, a, b) => adj[limit(&v, k, a, b)] = d,
+                Term::Binary(op, a, b) => match op {
+                    Add => {
+                        adj[a] = d;
+                        adj[b] = d;
+                    }
+                    Sub => {
+                        adj[a] = d;
+                        adj[b] = -d;
+                    }
+                    Mul => {
+                        adj[a] = d * v[b];
+                        adj[b] = d * v[a];
+                    }
+                    Div => {
+                        adj[a] = d / v[b];
+                        adj[b] = -adj[a] * v[i];
+                    }
+                    Min => adj[if v[a] <= v[b] { a } else { b }] = d,
+                    Max => adj[if v[a] >= v[b] { a } else { b }] = d,
+                    Lt | Le | Gt | Ge | Eq | Ne | And | Or | Xor => {}
+                },
+            }
+        }
+        // Different probe occurrences may name the same circuit node.
+        gradient.sort_unstable_by_key(|&(node, _)| node);
+        let mut j = 0;
+        for i in 0..gradient.len() {
+            if j > 0 && gradient[j - 1].0 == gradient[i].0 {
+                gradient[j - 1].1 += gradient[i].1;
+                if !gradient[j - 1].1.is_finite() {
+                    return Err("VALUE gradient overflow".into());
+                }
+            } else {
+                gradient[j] = gradient[i];
+                j += 1;
+            }
+        }
+        gradient.truncate(j);
+        gradient.retain(|&(_, d)| d != 0.);
+        Ok((value, gradient))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn expression(raw: &str) -> Res<Expr> {
+        parse(raw, |s| match s {
+            "x" => Ok(1),
+            "y" => Ok(2),
+            _ => Err("unknown probe".into()),
+        })
+    }
+    fn point(x: f64, y: f64) -> [Complex64; 3] {
+        [Complex64::from(99.), Complex64::from(x), Complex64::from(y)]
+    }
+
+    #[test]
+    fn reverse_derivatives_match_central_differences() {
+        let e = expression(
+            "{IF(V(x)>0, (V(x,y)*V(y,x)-V(x))/(V(x)+3),-V(x)*V(y))+LIMIT(V(y),-V(x),V(x))}",
+        )
+        .unwrap();
+        for (x, y) in [(1.5, 0.5), (3., 4.), (-1., 2.), (-2.5, -4.), (1., -2.)] {
+            let bias = point(x, y);
+            let (_, grad) = e.eval(&bias).unwrap();
+            for k in 1..=2 {
+                let mut hi = bias;
+                let mut lo = bias;
+                hi[k].re += 1e-6;
+                lo[k].re -= 1e-6;
+                let fd = (e.eval(&hi).unwrap().0 - e.eval(&lo).unwrap().0) / 2e-6;
+                let ad = grad.iter().find(|g| g.0 == k).map_or(0., |g| g.1);
+                assert!(
+                    (ad - fd).abs() < 1e-8,
+                    "bias {bias:?}, node {k}, derivative {ad} vs {fd}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn precedence_units_and_boolean_xor() {
+        let bias = point(2., 3.);
+        for (s, v) in [
+            ("={(-.2e+1 + +3)*6V+2mA*1k}", 8.),
+            ("{1 | 1 ^ 1 & 1}", 1.),
+            ("{2 ^ 3}", 0.),
+            ("{2 ^ 0}", 1.),
+            (
+                "{V(x)<V(y) & V(y)>=V(x) & V(x)<=2 & (1!=0) & (0==V(0))}",
+                1.,
+            ),
+            ("{V(x)-V(x)+V(0)}", 0.),
+            ("{IF(1,IF(0,1/0,10-4-2),1/0)}", 4.),
+        ] {
+            assert_eq!(
+                expression(s).unwrap().eval(&bias).unwrap(),
+                (v, vec![]),
+                "{s}"
+            );
+        }
+    }
+
+    #[test]
+    fn boundary_conventions_select_derivative_from_the_chosen_operand() {
+        let bias = point(2., 2.);
+        for (s, g) in [
+            ("{min(V(x),V(y))}", vec![(1, 1.)]),
+            ("{MAX(V(y),V(x))}", vec![(2, 1.)]),
+            ("{LIMIT(V(x),0,V(y))}", vec![(2, 1.)]),
+            ("{LIMIT(V(y),2,-5)}", vec![]),
+            ("{IF(V(x)>V(y),V(x),V(y))}", vec![(2, 1.)]),
+        ] {
+            assert_eq!(expression(s).unwrap().eval(&bias).unwrap(), (2., g), "{s}");
+        }
+    }
+
+    #[test]
+    fn rejects_malformed_input_invalid_operands_and_excess_work() {
+        for raw in [
+            "",
+            "1",
+            "{}",
+            "{V()}",
+            "{V(x,)}",
+            "{V(x + y)}",
+            "{IF(1,2,V(z))}",
+            "{IF(0,1)}",
+            "{3e+}",
+            "{1Mhz}",
+            "{V(α)}",
+            "{V(x)} junk",
+        ] {
+            assert!(expression(raw).is_err(), "{raw}");
+        }
+        assert!(expression(&format!("{{{}1}}", "+".repeat(33))).is_err());
+        assert!(expression(&format!("{{{}1}}", "1+".repeat(128))).is_err());
+        assert!(expression(&format!("{{1{}}}", " ".repeat(MAX_BYTES))).is_err());
+        let bounded = expression(&format!("{{{}1}}", "1+".repeat(127))).unwrap();
+        assert_eq!(bounded.eval(&[]).unwrap(), (128., vec![]));
+        assert!(expression("{V(x)}").unwrap().eval(&[]).is_err());
+        assert!(
+            expression("{V(x)}")
+                .unwrap()
+                .eval(&point(f64::NAN, 1.))
+                .is_err()
+        );
+        assert!(
+            expression("{V(x)*1e308+V(x)*1e308}")
+                .unwrap()
+                .eval(&point(0., 0.))
+                .is_err()
+        );
+    }
+}

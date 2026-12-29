@@ -1,0 +1,5 @@
+{
+  "netlist":"AC-coupled noise study\nV1 in 0 0\nR1 in out 2k\nR2 out 0 1k\nC1 out 0 10n\n.noise V(out) V1 dec 30 20 20k\n.end",
+  "target":"out",
+  "study":{"kind":"corners","parts":[{"reference":"C1","tolerance_pct":20},{"reference":"R1","tolerance_pct":5}],"probe":"voltage","measure":"output_noise_rms","upper":4.3e-7}
+}

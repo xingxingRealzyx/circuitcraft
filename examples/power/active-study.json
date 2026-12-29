@@ -1,0 +1,16 @@
+{
+  "netlist": "5 V load switch under constant current\nVIN bus 0 5\nVEN ctl 0 3.3\nS1 bus out ctl 0 highside\n.model highside SW(VT=1.2 RON=50m ROFF=1meg)\nILOAD out 0 1\n.op\n.end",
+  "target": "out",
+  "study": {
+    "kind": "corners",
+    "parts": [
+      {"reference": "VIN", "parameter": "DC", "tolerance_pct": 3},
+      {"reference": "S1", "parameter": "RON", "tolerance_pct": 30},
+      {"reference": "ILOAD", "parameter": "DC", "tolerance_pct": 10}
+    ],
+    "probe": "voltage",
+    "measure": "last",
+    "lower": 4.8,
+    "upper": 5.2
+  }
+}

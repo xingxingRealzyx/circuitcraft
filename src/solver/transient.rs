@@ -46,12 +46,28 @@ impl Solver<'_> {
             .iter()
             .map(|cap| cap.farads)
             .fold(f64::INFINITY, f64::min);
-        let mut limit = t - t0;
+        let mut limit = self
+            .lines
+            .iter()
+            .map(|line| line.delay)
+            .fold(t - t0, f64::min);
         let mut restart = t0 == 0.;
         for e in &self.circuit.elements {
             match &e.kind {
                 Kind::L(l) => min_l = min_l.min(*l),
                 Kind::V(src) | Kind::I(src) => {
+                    if let Some(s) = src.sine
+                        && t > s.delay
+                    {
+                        limit = limit.min(1. / (32. * s.hz)).min(1. / (8. * s.damping));
+                        restart |= t0 == s.delay;
+                    }
+                    if let Some(p) = src.pulse
+                        && p.value(t0) != p.value(t)
+                    {
+                        limit = limit.min((t - t0) / 8.);
+                        restart = true;
+                    }
                     let j = src.pwl.partition_point(|p| p.0 <= t0);
                     if j == 0 {
                         continue;
@@ -70,8 +86,7 @@ impl Solver<'_> {
         }
         if restart && min_l.is_finite() {
             for charge in &self.charges {
-                let [_, dv, du] = charge.tangent(previous)?;
-                let c = dv.abs().max(du.abs());
+                let c = charge.seed_capacitance(previous)?;
                 if c > 0. {
                     min_c = min_c.min(c);
                 }
@@ -87,7 +102,8 @@ impl Solver<'_> {
     fn initial_jump(&self, t: f64) -> bool {
         t == 0.
             && self.circuit.elements.iter().any(|e| match &e.kind {
-                Kind::V(s) | Kind::I(s) => s.pwl.first().is_some_and(|&(_, v)| v != s.dc),
+                Kind::Initial(_) => true,
+                Kind::V(s) | Kind::I(s) => s.has_waveform() && s.initial_value() != s.dc,
                 _ => false,
             })
     }
@@ -98,30 +114,46 @@ impl Solver<'_> {
         fine: &[C],
         dt: f64,
         check_current: bool,
-    ) -> Result<f64, String> {
-        let mut branch = self.circuit.nodes.len();
-        let mut worst = 0.0_f64;
-        let mut compare = |a: f64, b: f64, floor: f64, relative: f64| {
+    ) -> Result<(f64, usize, f64, f64), String> {
+        let mut worst = (0.0_f64, 0, 0., 0.);
+        let mut compare = |index: usize, a: f64, b: f64, floor: f64, relative: f64| {
             let ratio = (a - b).abs() / (floor + relative * a.abs().max(b.abs()));
-            worst = if ratio.is_finite() {
-                worst.max(ratio)
+            let error = if ratio.is_finite() {
+                ratio
             } else {
                 f64::INFINITY
             };
+            if error > worst.0 {
+                worst = (error, index, a, b)
+            }
         };
         for cap in &self.capacitors {
             compare(
+                cap.branch,
                 cap.voltage(coarse).re,
                 cap.voltage(fine).re,
                 VOLT_TOL,
                 REL_TOL,
             );
+            if check_current && self.has_sine {
+                // A directly driven capacitor can match voltage exactly even
+                // if its differentiated current is not yet resolved.
+                let scale = cap.farads * (fine[cap.p].re.abs() + fine[cap.n].re.abs());
+                let roundoff = 128. * f64::EPSILON * scale / dt;
+                compare(
+                    cap.branch,
+                    coarse[cap.branch].re,
+                    fine[cap.branch].re,
+                    1e-10 + roundoff,
+                    1e-5,
+                );
+            }
         }
         for charge in &self.charges {
             let (v, u) = charge.voltages(coarse);
             let (vf, uf) = charge.voltages(fine);
-            compare(v, vf, VOLT_TOL, REL_TOL);
-            compare(u, uf, VOLT_TOL, REL_TOL);
+            compare(charge.branch, v, vf, VOLT_TOL, REL_TOL);
+            compare(charge.branch, u, uf, VOLT_TOL, REL_TOL);
             // An ideal voltage source pins both trials to the same V even
             // when dQ/dt is poorly resolved. Compare the two endpoint rates.
             // Differencing Q amplifies roundoff by 1/h for tiny final steps.
@@ -130,26 +162,40 @@ impl Solver<'_> {
                 let [q, dv, du] = charge.tangent(fine)?;
                 let scale = q.abs() + (dv * vf).abs() + (du * uf).abs();
                 let roundoff = 128. * f64::EPSILON * scale / dt;
-                compare(coarse[k].re, fine[k].re, 1e-10 + roundoff, 1e-5);
+                compare(k, coarse[k].re, fine[k].re, 1e-10 + roundoff, 1e-5);
             }
         }
-        for element in &self.circuit.elements {
+        for (element, &branch) in self.circuit.elements.iter().zip(&self.branches) {
             let (a, b, floor) = match element.kind {
-                Kind::R(_) | Kind::I(_) | Kind::D(_) | Kind::Q { .. } | Kind::M { .. } => continue,
-                Kind::A { .. } => {
-                    branch += 2;
-                    (coarse[branch - 1].re, fine[branch - 1].re, VOLT_TOL)
-                }
-                Kind::C(_) | Kind::V(_) | Kind::E { .. } => {
-                    branch += 1;
-                    continue;
-                }
+                Kind::A { .. } => (coarse[branch + 1].re, fine[branch + 1].re, VOLT_TOL),
                 Kind::L(_) => (coarse[branch].re, fine[branch].re, AMP_TOL),
+                _ => continue,
             };
-            branch += 1;
-            compare(a, b, floor, REL_TOL);
+            compare(branch, a, b, floor, REL_TOL);
         }
         Ok(worst)
+    }
+
+    /// Shared trajectory for full reports, probe captures and spectra.
+    pub(crate) fn transient(
+        &self,
+        times: &[f64],
+        control: &mut StepControl,
+        mut capture: impl FnMut(&[C], Vec<C>),
+    ) -> Result<(), String> {
+        let mut x = self
+            .solve(Mode::Bias, &self.initial())
+            .map_err(|e| format!("operating point: {e}"))?;
+        capture(&x, self.currents(Mode::Bias, &x)?);
+        control.restart();
+        for pair in times.windows(2) {
+            let (next, currents) = self
+                .advance(pair[0], pair[1], &x, control)
+                .map_err(|e| format!("t={} s: {e}", pair[1]))?;
+            capture(&next, currents);
+            x = next;
+        }
+        Ok(())
     }
 
     pub fn advance(
@@ -159,8 +205,29 @@ impl Solver<'_> {
         previous: &[C],
         control: &mut StepControl,
     ) -> Result<(Vec<C>, Vec<C>), String> {
+        self.advance_observed(t0, t, previous, control, |_, _, _| Ok(()))
+    }
+
+    /// Observers see both accepted half-steps, never a rejected trial or a
+    /// Newton iterate. This avoids measuring peaks only on the output grid.
+    pub fn advance_observed(
+        &self,
+        t0: f64,
+        t: f64,
+        previous: &[C],
+        control: &mut StepControl,
+        mut observe: impl FnMut(f64, &[C], &[C]) -> Result<(), String>,
+    ) -> Result<(Vec<C>, Vec<C>), String> {
+        if t0 == 0. {
+            for line in &self.lines {
+                line.start(previous)?;
+            }
+        }
         let (first, limit) = self.step_limits(t0, t, previous)?;
         control.suggested = control.suggested.min(first);
+        let mut retries = 0;
+        let mut diagnostic = None;
+        let mut euler = false;
         let mut now = t0;
         let mut state = previous.to_vec();
         loop {
@@ -173,7 +240,7 @@ impl Solver<'_> {
             let remaining = t - now;
             let end = if remaining - h <= 8.0 * f64::EPSILON * t {
                 t
-            } else if !self.charges.is_empty() && remaining < 1.5 * h {
+            } else if remaining < 1.5 * h {
                 // Do not strand a tiny step at the output boundary. Taking
                 // dQ/dt over a sliver of the prior step can lose all useful
                 // current precision even though the voltage is resolved.
@@ -184,16 +251,47 @@ impl Solver<'_> {
             let dt = end - now;
             let half = now + 0.5 * dt;
             if !(now < half && half < end) {
+                let detail = if retries > 0 {
+                    format!(", Newton iteration failed after {retries} step reductions")
+                } else if let Some((err, k, a, b)) = diagnostic {
+                    format!(
+                        ", last rejected state at {} (coarse {a:e}, refined {b:e}, normalized error {err:e})",
+                        self.labels[k]
+                    )
+                } else {
+                    String::new()
+                };
                 return Err(format!(
-                    "transient integration reached time resolution at {now} s"
+                    "transient integration reached time resolution at {now} s{detail}"
                 ));
             }
 
             // Step doubling. Never feed rejected trials back into the history.
             // Keep the two-half-step state without extrapolating nonlinear values.
-            let (coarse, _) = self.integrate(now, end, &state)?;
-            let (mid, _) = self.integrate(now, half, &state)?;
-            let (fine, currents) = self.integrate(half, end, &mid)?;
+            let trial = || -> Result<_, String> {
+                let (coarse, _) = self.integrate(now, end, &state, euler)?;
+                let (mid, mid_currents) = self.integrate(now, half, &state, euler)?;
+                let (fine, currents) = self.integrate(half, end, &mid, euler)?;
+                Ok((coarse, mid, mid_currents, fine, currents))
+            };
+            let (coarse, mid, mid_currents, fine, currents) = match trial() {
+                Ok(result) => result,
+                Err(err) if err.starts_with("Newton iteration did not converge") && retries < 8 => {
+                    // At a hard switch, the trapezoidal stage may have no
+                    // consistent solution on its extrapolated branch. Retry
+                    // with an L-stable first-order pair at the same step
+                    // before reducing h. Both trials must still converge
+                    // and satisfy the full local error test.
+                    if euler {
+                        control.suggested = dt * 0.25;
+                        retries += 1;
+                    } else {
+                        euler = true;
+                    }
+                    continue;
+                }
+                Err(err) => return Err(format!("{err} at internal t={now} s, step={dt} s")),
+            };
             // The connected network can redistribute current abruptly at a
             // threshold. Still check all state voltages and inductor currents.
             let initial_jump = self.initial_jump(now);
@@ -215,21 +313,37 @@ impl Solver<'_> {
                     .charges
                     .iter()
                     .any(|q| q.switched(&state, &mid, 0.) || q.switched(&mid, &fine, 0.));
-            let error = self.state_error(&coarse, &fine, dt, smooth)?;
-            let factor = (0.9 / error.cbrt()).clamp(0.1, 4.0);
+            let estimate = self.state_error(&coarse, &fine, dt, smooth)?;
+            let error = estimate.0;
+            diagnostic = (error > 1.).then_some(estimate);
+            let factor = (0.9 / if euler { error.sqrt() } else { error.cbrt() }).clamp(0.1, 4.0);
             control.suggested = dt * factor;
             if error > 1.0 {
                 continue;
             }
+            observe(half, &mid, &mid_currents)?;
+            observe(end, &fine, &currents)?;
+            for line in &self.lines {
+                line.push(half, &mid, self.lines.len())?;
+                line.push(end, &fine, self.lines.len())?;
+            }
             if end == t {
                 return Ok((fine, currents));
             }
+            euler = false;
+            retries = 0;
             now = end;
             state = fine;
         }
     }
 
-    fn integrate(&self, t0: f64, t: f64, previous: &[C]) -> Result<(Vec<C>, Vec<C>), String> {
+    fn integrate(
+        &self,
+        t0: f64,
+        t: f64,
+        previous: &[C],
+        euler: bool,
+    ) -> Result<(Vec<C>, Vec<C>), String> {
         let step = t - t0;
         let finish = |mode, seed: &[C]| {
             let next = self.solve(mode, seed)?;
@@ -238,7 +352,7 @@ impl Solver<'_> {
         };
         // Explicit DC different from PWL(0) is an ideal step. Start it with
         // backward Euler so a fictitious half-rise is not introduced.
-        if self.initial_jump(t0) {
+        if euler || self.initial_jump(t0) {
             return finish(Mode::Time(t, History::Euler { step, previous }), previous);
         }
         let mid = t0 + GAMMA * step;

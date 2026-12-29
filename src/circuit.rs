@@ -1,15 +1,16 @@
 //! Internal representation. Node 0 is ground. All numerical values use SI units.
 use num_complex::Complex64;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Circuit {
     pub title: String,
+    pub temperature_c: f64,
     pub nodes: Vec<String>, // index 0 is "0"
     pub elements: Vec<Element>,
     pub analyses: Vec<Analysis>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) struct Element {
     pub name: String,
     pub p: usize,
@@ -18,7 +19,7 @@ pub(crate) struct Element {
     pub line: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum Kind {
     R(f64),
     C(f64),
@@ -37,6 +38,32 @@ pub(crate) enum Kind {
         base: usize,
         model: Bipolar,
     },
+    G {
+        plus: usize,
+        minus: usize,
+        gain: f64,
+    },
+    S {
+        plus: usize,
+        minus: usize,
+        model: Switch,
+    },
+    Behavior {
+        voltage: bool,
+        expr: crate::behavior::Expr,
+    },
+    H {
+        control: String,
+        index: usize,
+        gain: f64,
+    },
+    T {
+        p2: usize,
+        n2: usize,
+        z: f64,
+        delay: f64,
+    },
+    Initial(f64),
     E {
         plus: usize,
         minus: usize,
@@ -51,8 +78,10 @@ pub(crate) enum Kind {
     },
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct Source {
+    pub sine: Option<Sine>,
+    pub pulse: Option<Pulse>,
     pub dc: f64, // if omitted, use PWL value at t=0 (or zero)
     pub ac: Complex64,
     pub pwl: Vec<(f64, f64)>,
@@ -69,6 +98,10 @@ pub(crate) struct Diode {
     pub flicker: Flicker,
     pub is: f64,
     pub n: f64,
+    pub vt: f64,
+    pub rs: f64,
+    pub eg: f64,
+    pub xti: f64,
     pub junction: Junction,
 }
 
@@ -100,7 +133,7 @@ impl Junction {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub(crate) enum Analysis {
     Op,
     Dc {
@@ -170,4 +203,94 @@ pub(crate) struct OpAmp {
     pub gain: f64,
     pub rout: f64,
     pub tau: f64,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Sine {
+    pub offset: f64,
+    pub amplitude: f64,
+    pub hz: f64,
+    pub delay: f64,
+    pub damping: f64,
+    pub phase: f64,
+}
+
+impl Sine {
+    pub fn value(self, t: f64) -> f64 {
+        let s = (t - self.delay).max(0.);
+        let angle = std::f64::consts::TAU * (self.hz * s).fract() + self.phase;
+        self.offset + self.amplitude * angle.sin() * (-self.damping * s).exp()
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Pulse {
+    pub low: f64,
+    pub high: f64,
+    pub delay: f64,
+    pub rise: f64,
+    pub fall: f64,
+    pub width: f64,
+    pub period: f64,
+}
+
+impl Source {
+    pub fn has_waveform(&self) -> bool {
+        self.pulse.is_some() || self.sine.is_some() || !self.pwl.is_empty()
+    }
+    pub fn initial_value(&self) -> f64 {
+        if let Some(s) = self.sine {
+            s.value(0.)
+        } else if let Some(p) = self.pulse {
+            p.low
+        } else {
+            self.pwl.first().map_or(0., |p| p.1)
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Switch {
+    pub ron: f64,
+    pub roff: f64,
+    pub on: f64,
+    pub off: f64,
+}
+impl Switch {
+    // Interpolate log resistance using a cubic with flat endpoints.
+    pub fn conductance(self, v: f64) -> (f64, f64) {
+        if self.on == self.off {
+            return (1. / if v > self.on { self.ron } else { self.roff }, 0.);
+        }
+        let t = (v - self.off) / (self.on - self.off);
+        if t <= 0. {
+            return (1. / self.roff, 0.);
+        }
+        if t >= 1. {
+            return (1. / self.ron, 0.);
+        }
+        let k = self.roff.ln() - self.ron.ln();
+        let g = (t * t * (3. - 2. * t) * k - self.roff.ln()).exp();
+        (g, g * k * 6. * t * (1. - t) / (self.on - self.off))
+    }
+}
+
+impl Diode {
+    // A model's nominal current is specified at 27 C. The voltage
+    // derivative and all stored-charge terms use the same thermal voltage.
+    pub fn at_temperature(mut self, c: f64) -> Result<Self, String> {
+        if c == crate::solver::TEMP_C {
+            return Ok(self);
+        }
+        let ratio = (c + 273.15) / (crate::solver::TEMP_C + 273.15);
+        self.vt = crate::solver::VT * ratio;
+        if self.is > 0. {
+            let log_scale = (self.xti * ratio.ln() + self.eg * (ratio - 1.) / self.vt) / self.n;
+            self.is *= log_scale.exp();
+            if !self.is.is_finite() || self.is <= 0. {
+                return Err("junction current outside representable temperature range".into());
+            }
+        }
+        Ok(self)
+    }
 }

@@ -1,0 +1,6 @@
+{
+  "injection": "in",
+  "returned": "ret",
+  "polarity": "negated",
+  "netlist": "Open loop of three buffered equal poles\n.param fp=1k R=1k C={1/(2*pi*fp*R)}\nV1 in 0 AC 1 45\nE1 a 0 in 0 -4\nR1 a b {R}\nC1 b 0 {C}\nE2 c 0 b 0 1\nR2 c d {R}\nC2 d 0 {C}\nE3 e 0 d 0 1\nR3 e ret {R}\nC3 ret 0 {C}\n.ac dec 100 1 1meg\n.end\n"
+}

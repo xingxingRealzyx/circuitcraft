@@ -3,7 +3,7 @@ use circuitcraft::{Backend, study};
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage: circuitcraft <solve|check> [--matrix auto|dense|sparse] <file.cir|->\n       circuitcraft <study|check-study> [--matrix auto|dense|sparse] <request.json|->\n       circuitcraft rv32 <project.json>\nWrites a result or validation JSON report to stdout.";
+const USAGE: &str = "Usage: circuitcraft <solve|check> [--matrix auto|dense|sparse] <file.cir|->\n       circuitcraft <trace|check-trace|study|check-study|mixed|check-mixed|spectrum|stability|periodic> [--matrix auto|dense|sparse] <request.json|->\n       circuitcraft rv32 <project.json>\nWrites a result or validation JSON report to stdout.";
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -31,7 +31,19 @@ fn run() -> Result<(), String> {
     };
     if !matches!(
         cmd.to_str(),
-        Some("solve" | "check" | "study" | "check-study")
+        Some(
+            "solve"
+                | "check"
+                | "trace"
+                | "check-trace"
+                | "study"
+                | "check-study"
+                | "mixed"
+                | "check-mixed"
+                | "spectrum"
+                | "stability"
+                | "periodic"
+        )
     ) || path == "--matrix"
     {
         return Err(USAGE.into());
@@ -41,7 +53,7 @@ fn run() -> Result<(), String> {
     } else {
         Box::new(std::fs::File::open(path).map_err(|e| format!("{path:?}: {e}"))?)
     };
-    let limit = if cmd == "study" || cmd == "check-study" {
+    let limit = if cmd != "solve" && cmd != "check" {
         study::MAX_REQUEST_BYTES
     } else {
         circuitcraft::MAX_INPUT_BYTES
@@ -53,7 +65,42 @@ fn run() -> Result<(), String> {
         .map_err(|e| format!("reading input: {e}"))?;
 
     let mut out = io::BufWriter::new(io::stdout().lock());
-    if cmd == "check-study" {
+    if cmd == "trace" {
+        serde_json::to_writer(
+            &mut out,
+            &circuitcraft::trace::solve_with_backend(&request, backend)?,
+        )
+    } else if cmd == "check-trace" {
+        serde_json::to_writer(
+            &mut out,
+            &circuitcraft::trace::check_with_backend(&request, backend)?,
+        )
+    } else if cmd == "periodic" {
+        serde_json::to_writer(
+            &mut out,
+            &circuitcraft::periodic::solve_with_backend(&request, backend)?,
+        )
+    } else if cmd == "stability" {
+        serde_json::to_writer(
+            &mut out,
+            &circuitcraft::stability::solve_with_backend(&request, backend)?,
+        )
+    } else if cmd == "mixed" {
+        serde_json::to_writer(
+            &mut out,
+            &circuitcraft::mixed::solve_with_backend(&request, backend)?,
+        )
+    } else if cmd == "check-mixed" {
+        serde_json::to_writer(
+            &mut out,
+            &circuitcraft::mixed::check_with_backend(&request, backend)?,
+        )
+    } else if cmd == "spectrum" {
+        serde_json::to_writer(
+            &mut out,
+            &circuitcraft::spectrum::solve_with_backend(&request, backend)?,
+        )
+    } else if cmd == "check-study" {
         serde_json::to_writer(&mut out, &study::check_with_backend(&request, backend)?)
     } else if cmd == "study" {
         serde_json::to_writer(&mut out, &study::solve_with_backend(&request, backend)?)

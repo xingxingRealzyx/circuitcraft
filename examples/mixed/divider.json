@@ -1,0 +1,14 @@
+{
+  "netlist": "D toggle divider driving an RC filter\nVclock clk 0 DC 0\nR1 clk out 1k\nC1 out 0 10n\n.tran 2u 100u\n.end",
+  "period_s": 0.00001,
+  "transition_s": 0.000001,
+  "registers": [
+    {"name": "q", "input": "q_bar", "initial": false}
+  ],
+  "gates": [
+    {"name": "q_bar", "op": "not", "inputs": ["q"]}
+  ],
+  "outputs": [
+    {"source": "Vclock", "signal": "q", "low": 0.0, "high": 3.3}
+  ]
+}

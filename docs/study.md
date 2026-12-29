@@ -16,17 +16,18 @@ Rust 使用 `circuitcraft::study::check(&str)` 和 `circuitcraft::study::solve(&
 
 ## 请求
 
-- `netlist` 为带标题、单条分析指令和 `.end` 的网表。可选工作点、直流扫描、交流或瞬态。
+- `netlist` 为带标题、单条分析指令和 `.end` 的网表。可选工作点、直流扫描、交流、瞬态或噪声。
 - `target` 与 `study.probe` 配对。使用 `voltage` 时填节点名，使用 `current` 时填支路名。电压对节点 0，支路电流为流入首端的电流。标识符按 ASCII 忽略大小写。
-- `study.parts` 非空且位号不可重复。每项指定 `reference` 和百分数 `tolerance_pct`，如 5 表示 ±5%。仅可改变 R、L、C 的正值，容差大于 0 且小于 100。展开后的层级名例如 `R:X1:R3`，仅改变该实例。PCBCraft 调用时限定为图上已核对的被动器件，不能改写库内子电路。
-- `study.measure` 为 `last`、`min` 或 `max`。使用输出采样顺序，反向直流扫描的末点是最后实际计算的源值。交流取复数模，其余保留符号。瞬态极值只覆盖输出轴，可能漏掉点间峰值。
+- `study.parts` 在温度研究中应省略，其余模式至少指定一列，位号与参数组合不可重复。每项指定 `reference` 和百分数 `tolerance_pct`，如 5 表示 ±5%。省略 `parameter` 时只改变正值 R、L、C，也可[显式指定有源参数](active-study.md)。容差大于 0 且小于 100。展开后的层级名例如 `R:X1:R3`，仅改变该实例。PCBCraft 调用时限定为图上已核对的被动器件，不能改写库内子电路。
+- `study.measure` 在非噪声研究中为 `last`、`min` 或 `max`。使用输出采样顺序，反向直流扫描的末点是最后实际计算的源值。交流取复数模，其余保留符号。瞬态极值只覆盖输出轴，可能漏掉点间峰值。
 - `study.lower` 和 `study.upper` 各自可选，单位为 V 或 A，含端点。只判断选定的测量值。若需验证整段波形都位于一个区间，应分别对最小值检查下限、对最大值检查上限。
 
-| study.kind | 可变器件数 | 专用参数 | 每个器件如何取值 |
+| study.kind | 可变参数列数 | 专用参数 | 每个器件如何取值 |
 | --- | ---: | --- | --- |
 | `sweep` | 1 | `points` 为 2 至 1001 | 围绕标称值，在 ± 容差范围等距取点，包含两端。偶数点不含中点 |
 | `corners` | 1 至 8 | 无 | 枚举全部 2ⁿ 个端点组合。按数组顺序，第一个器件变化最快，从下限开始 |
 | `monte_carlo` | 1 至 32 | `samples` 为 2 至 4096，`seed` 为 0 至 4294967295 的整数 | 在每个器件的范围内分别做独立均匀采样 |
+| `temperature` | 0 | `temperatures_c` 为 2 至 101 个严格递增温度 | 逐温度重算，范围为 −100 至 300 °C |
 
 专用参数不能混用。角点不保证覆盖非单调电路的内部极值。均匀独立模型没有考虑批次相关、温漂和器件偏压特性。
 
@@ -47,16 +48,30 @@ def draw(seed, row, column, nominal, tolerance_pct):
 
 例如种子 42 的首行首列，10 kΩ、±5% 对应 10400.311308 Ω。改变器件顺序会改变各自使用的随机序列。只增加样本数时前面的取值保持不变。
 
+## 温度与带内噪声
+
+```sh
+target/release/circuitcraft study examples/power/temperature.json
+target/release/circuitcraft study examples/power/noise.json
+target/release/circuitcraft study examples/power/active-study.json
+```
+
+- 顶层 `.temp 85` 指定标称工作温度，默认 27 °C。温度研究每行覆盖工作温度，从原始模型重新计算，将试验温度写入 `temperature_c`。网表声明的温度仍用于独立标称解。温度与容差扫描分开运行，展开网表乘温度点数不得超过 64 MiB。
+- R、L、C 支持 `TC1` 和 `TC2`。标称值乘以 `1 + TC1 × ΔT + TC2 × ΔT²`，ΔT 为相对 27 °C 的差值。缺省系数为零。无源值必须保持正且有限。
+- 结热电压按 kT/q，饱和电流按温度比、EG 和 XTI 调整。二极管可显式指定 EG、XTI 和串联 RS。BJT 双结和 MOS 体结按内置近似处理。MOS 沟道 VTO/KP、BJT BF/BR、运放参数、寄生电容及开关电阻没有自动温漂。未求结温或自热。结果恒定也可能来自这些模型限制。
+- [噪声分析](noise.md)须有非零带宽。测量 `output_noise_rms` 时 `probe` 选 voltage，目标填 .noise 的输出正端，负端由网表定义。测量 `input_noise_rms` 时目标为所选输入源位号，电压源选 voltage、电流源选 current。零增益下的未定义输入等效噪声会使整批报错。
+- 1 mA 二极管示例从 −40 °C 的 0.7722 V 降至 125 °C 的 0.4778 V。噪声示例的 4 组容差角点有 2 组低于 430 nV RMS 上限。
+
 ## 结果与限制
 
-[噪声分析](noise.md)请使用 `solve` 单独运行。参数研究暂不接受 `.noise`，避免将频谱密度或带内有效值当成普通电压、电流波形。
-
-从 0.5.0 起，`check-study` 与 `study` 均接受 [`--matrix auto|dense|sparse`](matrix.md)。例如 `target/release/circuitcraft study --matrix sparse examples/divider-study.json`。预检的 `matrix`、研究报告的 `matrix` 和 `nominal.matrix` 记录同一规模和后端。各组独立建立求解器，改变 RLC 数值后重新分解。
+从 0.5.0 起，`check-study` 与 `study` 均接受 [`--matrix auto|dense|sparse`](matrix.md)。例如 `target/release/circuitcraft study --matrix sparse examples/divider-study.json`。预检的 `matrix`、研究报告的 `matrix` 和 `nominal.matrix` 记录同一规模和后端。各组独立建立求解器，按本次实例值重新分解。
 
 `check-study` 返回 `circuitcraft.study-check/1`。其中 `runs` 为样本组数，`samples` 为每组的输出点数。`study` 返回 `circuitcraft.study/1`。两者的 `input_sha256` 对输入 JSON 的原始字节计算，`nominal.input_sha256` 仅对网表原文计算。
 
 - `nominal` 是可独立复核的完整标称报告，格式与 `solve` 相同。
-- `study_result.nominal` 与 `unit` 为标称测量值及单位。每行 `rows[].values_si` 按请求中的器件顺序列出 Ω、H、F 数值，`value` 为本次测量，`pass` 是合格判定。
+- `study_result.nominal` 与 `unit` 为标称测量值及单位。每行 `rows[].values_si` 按请求列序列出实际 SI 数值，温度研究为空数组，`value` 为本次测量，`pass` 是合格判定。
 - `summary` 给出样本最小、最大、均值、总体标准差、P05、P50、P95 和合格数 `passed`。分位数在升序数组的 `q × (N − 1)` 位置线性插值。未设限时 `pass`、`passed` 为 null。统计不计额外的标称解。
 - JSON 请求最多 6 MiB，其中网表最多 2 MiB。保留单次求解的矩阵及采样限制。包括标称解在内，整批最多 200 万个输出点，按节点与元件数合计最多 3200 万个采样值，瞬态内部最多 400 万次试步。每次只保留一组临时波形。失败时返回错误，停止整个研究，不把已完成行当成完整统计。
 - [自动测试](../tests/study.rs)核对分压、瞬态 RC、交流 RL、反向直流、层级隔离、重复性和中途奇异矩阵。
+
+开发版保留原 JSON 请求。Rust 调用方直接构造结构体时，旧用法请补上 `Part.parameter = None`、`Settings.temperatures_c = None` 和 `Row.temperature_c = None`，并处理新增枚举分支。

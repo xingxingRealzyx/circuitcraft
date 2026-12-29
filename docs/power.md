@@ -1,0 +1,81 @@
+# 开关电源、瞬态探针和周期稳态
+
+本页对应开发版 Rust 库和命令行。运行内置样例只需本机 CircuitCraft。私有库联测及 ngspice 参考分别列在文末。
+
+## 启动与稳态分开判定
+
+```sh
+cargo build --release --locked
+bin=target/release/circuitcraft
+"$bin" periodic examples/power/buck.json > target/buck.json
+"$bin" periodic examples/power/buck-ramp.json > target/buck-ramp.json
+python3 -B tools/verify_advanced.py --bin "$bin"
+python3 -B tools/verify_advanced.py --bin "$bin" --matrix sparse
+```
+
+[原始样例](../examples/power/buck.json)和[输入缓升样例](../examples/power/buck-ramp.json)共用一套限值。5 V 输入、500 kHz 固定 PWM、10 µH 电感及 50 mΩ 铜阻、4.7 µF 电容及 25 mΩ ESR。2.5 Ω 负载并联电流源，在 100 至 102 µs 间增加 240 mA。两次都运行 175 周期，取最后一周期量测。第一组在直流偏置时输入已为 5 V，第二组输入从 0 到 5 V 线性上升 80 µs。两组均使用互补受控开关，没有真实控制器、死区和保护逻辑。
+
+| 观测量 | 直接供电 | 输入缓升 | 本例要求 |
+| --- | ---: | ---: | ---: |
+| 全程最大输出电压 | 3.262 V | 2.536 V | ≤ 2.7 V |
+| 全程最大电感电流绝对值 | 1.986 A | 1.415 A | ≤ 1.7 A |
+| 稳态均压 | 2.40236 V | 2.40236 V | 2.4 V ± 30 mV |
+| 稳态峰峰纹波 | 13.926 mV | 13.926 mV | ≤ 20 mV |
+| 稳态最大电感电流绝对值 | 1.326 A | 1.326 A | ≤ 1.5 A |
+| 判定 | `out_of_spec` | `within_limits` | 同一组限值 |
+
+第一组同时触发 `peak_voltage` 和 `peak_current`。检查脚本要求精确命中这两项，也检查两份请求只改变了输入波形。脚本同时运行负载开关容差、温度、噪声、FFT、裕度和混合信号样例。
+
+## periodic 请求和报告
+
+`circuitcraft::periodic::solve` 和 `solve_with_backend` 接受与 CLI 相同的 JSON。报告格式为 `circuitcraft.periodic/1`。
+
+- `netlist` 含一条 `.tran`。指定正值周期 `period_s`、正值目标 `target_v`、非地电压节点 `voltage` 和电流支路 `current`。按流入首端记正电流。设置正的全状态残差阈值 `voltage_tolerance_v` 和 `current_tolerance_a`。
+- 仿真至少 4 个完整周期，每周期输出步数为整数，最快激励每周期至少 32 步。至少有一个变化的 PULSE 或无衰减 SIN。各周期激励的周期必须整除指定周期。启动延迟和 PWL 的末点之后至少留出 3 个整周期。带记忆的 T 线暂不接受。
+- 最后三个周期的相邻同相边界和首尾边界都要检查矩阵状态，包括电感电流、电容支路及内部极点。检查最多 10 个边界的单向漂移，按局部几何衰减估算残余变化。残差小但缓慢充电的 RC 也可能被标为 `unsettled`。这是受迫周期的瞬态收敛检测，无法证明唯一性、全局稳定性或排除极慢模式。
+- `peak_v`、`peak_current_a` 和 `first_90_pct_s` 观察全程。记录已接受的积分半步，第一次达到目标 90% 的时间按相邻点线性插值，未达到为 null。拒绝的试步不参与计算。峰值仍受时间分辨率限制。遇到窄脉冲应缩小步长再算。
+- `last_cycle` 保留末周期非等间隔波形，包含左右边界。均值和有效值按每个已接受试步的中点及步长积分，避免在电流突变处将上一区间的斜率外推。只有检测到收敛时才返回 `steady_state`。三个可选稳态上限分别为 `max_mean_error_v`、`max_ripple_v`、`max_abs_current_a`。另可指定全程上限 `max_peak_v` 和 `max_peak_current_a`。
+- 任何已知超限均为 `out_of_spec`。无超限时，未收敛为 `unsettled`，收敛且提供限值为 `within_limits`，未提供限值为 `settled`。CLI 返回成功只表示报告已生成。自动验收要检查状态、限值范围和 `steady_state`。
+
+## 闭环负载阶跃
+
+[闭环样例](../examples/power/closed-loop.cir)使用 1.6 MHz 锯齿、比例积分、电感电流反馈、占空比限幅和互补 VSWITCH。零伏源测量电感电流。5 V 输入在 100 µs 内上升，参考在 110 至 260 µs 内升至 3.3 V。电流源在 500 至 502 µs 减载 150 mA，620 至 622 µs 恢复，800 µs 结束。该样例为通用控制电路。未建模 PG 输出、芯片内部时序、保护和实际损耗。
+
+```sh
+python3 -B tools/check_closed_loop.py --bin target/release/circuitcraft > target/control.json
+```
+
+可同时附加 `--library /path/to/pcbcraft-library --sdk /path/to/craft-library`，验证自有库审核模板的引脚、标称外围和激励。带库指纹的报告请写到仓库以外。控制器保持通用模型。检查脚本使用三段时间加权测量、开关活动、启动时间、峰值、最低电压和电荷平衡。PG 仅接上拉，不参与判定。
+
+| 观测窗 | 输出平均值 | 平均负载 | 窗内电压极差 |
+| --- | ---: | ---: | ---: |
+| 450 至 500 µs | 3.3010 V | 300.09 mA | 2.29 mV |
+| 570 至 620 µs | 3.3065 V | 150.60 mA | 8.40 mV |
+| 750 至 800 µs | 3.2984 V | 299.86 mA | 2.87 mV |
+
+窗口极差包含恢复趋势，不能直接解释成开关纹波。原厂宏模型的[原生测试与外部参考](vendor-startup.md)单独记录。
+
+## 长瞬态只保留需要的探针
+
+```sh
+target/release/circuitcraft check-trace examples/power/trace.json
+target/release/circuitcraft trace examples/power/trace.json > target/probes.json
+```
+
+[请求](../examples/power/trace.json)包含一条瞬态网表、`voltages` 节点列表及 `currents` 元件列表。可省略任一列表，共 1 至 1,024 路。预检检查回流路径、矩阵和输出规模，解析大小写并拒绝重复、地及内部探针。报告预算按探针数与时间点数的乘积计算，最多 200 万个值。上限仍为 10 万个时间点和 100 万次内部试步。全电路状态仍参与求解。报告含 `check`、`time_s`、`voltages_v` 和 `currents_a`。Rust 入口为 `circuitcraft::trace::{check, solve, check_with_backend, solve_with_backend}`。完整报告与选择性报告共享同一积分流程。
+
+## 支持的建模语法
+
+| 范例 | 说明 |
+| --- | --- |
+| `V1 x 0 SIN(0 1 1k 0 0 90)` | 偏置、幅值、频率以及可选的延迟、衰减常数和角度。相位单位为度，衰减常数为每秒 |
+| `I1 x 0 PULSE(0 1m 0 1n 1n 1u 2u)` | 低值、高值、延迟、上升、下降、高电平保持时间和周期。也接受无括号七字段形式。上升、下降、保持时间必须为正 |
+| `S1 a b cp cn sw` | 由 V(cp,cn) 控制。`.model sw SW(RON=1 ROFF=1meg VT=2)` 高于阈值时导通，仅支持 VH=0 |
+| `.model sw VSWITCH(RON=20m ROFF=1meg VON=1 VOFF=0)` | 两阈值间对电阻的对数作平滑三次插值。允许控制极性反转，VON 和 VOFF 必须不同。小信号包含控制电压偏导 |
+| `G1 a b p n 2m`、`H1 a b Vsense 100` | 跨导源和跨阻源。H 引用同一作用域的独立电压源。E/G 另可用 [VALUE 行为表达式](behavior.md) |
+| `T1 a 0 b 0 Z0=50 TD=25n` | 无损传输线。直流为零延迟，交流施加复相位，瞬态按阻抗和延迟传播两端行波。历史只写入已接受的半步，按时间线性插值，先前历史取偏置值。报告电流流入第一端口。快速反射或多段级联需要加密时间网格，不含频散和损耗 |
+| `.ic V(out)=1` | 每行一个初始节点电压。仅限瞬态网表。初始偏置钳位，积分开始释放。冲突约束可能使偏置奇异 |
+| `.temp 85`、`R1 a b 1k TC1=100u TC2=1u` | 温度和无源件温度系数，参见[参数研究](study.md) |
+| `.model d D(IS=10f N=1 RS=.3 EG=1.11 XTI=3)` | 串联电阻有独立热噪声。内部节点和支路无需外接，二极管端口报告包含位移电流 |
+
+SIN 自动补入极值，PULSE 补入边沿，传输线补入首程传播的激励折点。与独立 PWL 电压源直接并联且初始偏置一致的理想电容按分段斜率计算电流，折点取左极限，零时刻仍报告直流偏置电流。

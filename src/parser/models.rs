@@ -3,6 +3,7 @@ use super::*;
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Model {
     D(Diode),
+    S(Switch),
     M {
         channel: Mos,
         // Overlap per unit width (GS, GD) and effective length (GB), F/m.
@@ -21,7 +22,16 @@ pub(crate) enum Model {
 pub(crate) fn element(
     words: &[&str],
     models: &HashMap<String, Model>,
+    node: impl FnMut(&str) -> Parsed<usize>,
+) -> Parsed<(usize, usize, Kind)> {
+    element_at(words, models, node, crate::solver::TEMP_C)
+}
+
+pub(super) fn element_at(
+    words: &[&str],
+    models: &HashMap<String, Model>,
     mut node: impl FnMut(&str) -> Parsed<usize>,
+    temperature: f64,
 ) -> Parsed<(usize, usize, Kind)> {
     let [name, p, n, args @ ..] = words else {
         return Err("missing terminals".into());
@@ -34,18 +44,76 @@ pub(crate) fn element(
             .copied()
             .ok_or_else(|| format!("unknown model {s} for {name}"))
     };
+    let passives = |value: &str, args: &[&str]| -> Parsed<f64> {
+        let nominal = positive(value)?;
+        let coeff = parameters(args, &["tc1", "tc2"])?;
+        let dt = temperature - crate::solver::TEMP_C;
+        let value = nominal
+            * (1.
+                + dt * (coeff.get("tc1").copied().unwrap_or(0.)
+                    + dt * coeff.get("tc2").copied().unwrap_or(0.)));
+        if !value.is_finite() || value <= 0. {
+            return Err(format!("{name} invalid passive at {temperature} C"));
+        }
+        Ok(value)
+    };
     let kind = match (name.as_bytes()[0].to_ascii_lowercase(), args) {
-        (b'r', [value]) => Kind::R(positive(value)?),
-        (b'c', [value]) => Kind::C(positive(value)?),
-        (b'l', [value]) => Kind::L(positive(value)?),
+        (b'r', [value, tc @ ..]) => Kind::R(passives(value, tc)?),
+        (b'c', [value, tc @ ..]) => {
+            // 1F still means one femtofarad. Only strip an explicit unit
+            // after a scale suffix, e.g. 1nF.
+            let literal = if number(value).is_err() {
+                value.strip_suffix(['f', 'F']).unwrap_or(value)
+            } else {
+                value
+            };
+            Kind::C(passives(literal, tc)?)
+        }
+        (b'l', [value, tc @ ..]) => Kind::L(passives(value, tc)?),
         (b'd', [id]) => {
             let Model::D(model) = get(id)? else {
                 return Err(format!("{name} requires a D model"));
             };
-            Kind::D(model)
+            Kind::D(model.at_temperature(temperature)?)
         }
-        (b'v', _) => Kind::V(source(args)?),
-        (b'i', _) => Kind::I(source(args)?),
+        (b'v', _) => Kind::V(source(args, 'v')?),
+        (b'i', _) => Kind::I(source(args, 'a')?),
+        (b'g', [plus, minus, gain]) => Kind::G {
+            plus: node(plus)?,
+            minus: node(minus)?,
+            gain: number(gain)?,
+        },
+        (b's', [plus, minus, id]) => {
+            let Model::S(model) = get(id)? else {
+                return Err(format!("{name} requires SW or VSWITCH"));
+            };
+            Kind::S {
+                plus: node(plus)?,
+                minus: node(minus)?,
+                model,
+            }
+        }
+        (b'h', [control, gain]) if control.starts_with(['v', 'V']) && identifier(control) => {
+            Kind::H {
+                control: control.to_string(),
+                index: 0,
+                gain: number(gain)?,
+            }
+        }
+        (b't', [p2, n2, tail @ ..]) => {
+            let spec = parameters(tail, &["z0", "td"])?;
+            let z = *spec.get("z0").ok_or("T requires Z0")?;
+            let delay = *spec.get("td").ok_or("T requires TD")?;
+            if z <= 0. || delay <= 0. {
+                return Err("Z0 and TD must be positive".into());
+            }
+            Kind::T {
+                p2: node(p2)?,
+                n2: node(n2)?,
+                z,
+                delay,
+            }
+        }
         (b'e', [plus, minus, gain]) => Kind::E {
             plus: node(plus)?,
             minus: node(minus)?,
@@ -55,6 +123,9 @@ pub(crate) fn element(
             let Model::Q(model) = get(id)? else {
                 return Err(format!("{name} requires NPN or PNP"));
             };
+            let mut model = model;
+            model.forward = model.forward.at_temperature(temperature)?;
+            model.reverse = model.reverse.at_temperature(temperature)?;
             return Ok((p, node(emitter)?, Kind::Q { base: n, model }));
         }
         (b'm', [source, bulk, id, tail @ ..]) => {
@@ -119,6 +190,7 @@ pub(crate) fn element(
                     return Err(format!("{name} JS*AD saturation current out of range"));
                 }
             }
+            model.body = model.body.at_temperature(temperature)?;
             if cj > 0. && ad > 0. {
                 model.body.junction.c0 = scaled_capacitance(name, "drain junction", cj, ad)?;
             }
@@ -174,7 +246,15 @@ fn parameters(mut args: &[&str], allowed: &[&str]) -> Parsed<HashMap<String, f64
             return Err("expected parameter=value".into());
         };
         let k = key.to_ascii_lowercase();
-        if !allowed.contains(&k.as_str()) || params.insert(k, number(value)?).is_some() {
+        let token = if matches!(k.as_str(), "von" | "voff" | "vt" | "vh") {
+            value
+                .strip_suffix('v')
+                .or_else(|| value.strip_suffix('V'))
+                .unwrap_or(value)
+        } else {
+            value
+        };
+        if !allowed.contains(&k.as_str()) || params.insert(k, number(token)?).is_some() {
             return Err(format!("unknown or duplicate parameter {key}"));
         }
         args = match rest {
@@ -196,11 +276,15 @@ pub(crate) fn parse_model(args: &[&str]) -> Parsed<(String, Model)> {
     let body = match tail {
         [] => &[][..],
         ["(", body @ .., ")"] => body,
-        _ => return Err("expected parenthesized model parameters".into()),
+        _ => tail,
     };
     let kind = kind.to_ascii_lowercase();
     let allowed: &[&str] = match kind.as_str() {
-        "d" => &["is", "n", "cjo", "vj", "m", "fc", "tt", "kf", "af"],
+        "vswitch" => &["ron", "roff", "von", "voff"],
+        "sw" => &["ron", "roff", "vt", "vh"],
+        "d" => &[
+            "rs", "eg", "xti", "is", "n", "cjo", "vj", "m", "fc", "tt", "kf", "af",
+        ],
         "npn" | "pnp" => &[
             "is", "bf", "br", "nf", "nr", "cje", "vje", "mje", "cjc", "vjc", "mjc", "fc", "tf",
             "tr", "kf", "af",
@@ -222,7 +306,9 @@ pub(crate) fn parse_model(args: &[&str]) -> Parsed<(String, Model)> {
             "lambda" | "rout" | "cgso" | "cgdo" | "cgbo" | "cjo" | "tt" | "cje" | "cjc" | "tf"
             | "tr" | "cbd" | "cj" | "kf" | "en" | "in" | "fcorner" => value >= 0.,
             "m" | "mje" | "mjc" | "mj" | "fc" => (0.0..1.0).contains(&value),
-            "vto" => true,
+            "vto" | "vt" | "von" | "voff" | "xti" => true,
+            "rs" => value >= 0.,
+            "vh" => value == 0.,
             _ => value > 0.,
         };
         if !ok {
@@ -235,7 +321,30 @@ pub(crate) fn parse_model(args: &[&str]) -> Parsed<(String, Model)> {
     };
     let fc = get("fc", 0.5);
     let model = match kind.as_str() {
+        "sw" | "vswitch" => {
+            let (off, on) = if kind == "sw" {
+                let t = get("vt", 0.);
+                (t, t)
+            } else {
+                let a = get("voff", 0.);
+                let b = get("von", 1.);
+                if a == b || !(b - a).is_finite() {
+                    return Err("VSWITCH needs distinct VON and VOFF".into());
+                }
+                (a, b)
+            };
+            let ron = get("ron", 1.);
+            let roff = get("roff", if kind == "sw" { 1e12 } else { 1e6 });
+            if !(1. / ron).is_finite() || !(1. / roff).is_finite() {
+                return Err("invalid switch conductance".into());
+            }
+            Model::S(Switch { ron, roff, off, on })
+        }
         "d" => Model::D(Diode {
+            vt: crate::solver::VT,
+            rs: get("rs", 0.),
+            eg: get("eg", 1.11),
+            xti: get("xti", 3.),
             flicker,
             is: get("is", 1e-14),
             n: get("n", 1.),
@@ -259,12 +368,20 @@ pub(crate) fn parse_model(args: &[&str]) -> Parsed<(String, Model)> {
             Model::Q(Bipolar {
                 sign: if kind == "npn" { 1. } else { -1. },
                 forward: Diode {
+                    vt: crate::solver::VT,
+                    rs: 0.,
+                    eg: 1.11,
+                    xti: 3.,
                     flicker,
                     is,
                     n: get("nf", 1.),
                     junction: junction("cje", "vje", "mje", "tf"),
                 },
                 reverse: Diode {
+                    vt: crate::solver::VT,
+                    rs: 0.,
+                    eg: 1.11,
+                    xti: 3.,
                     flicker,
                     is,
                     n: get("nr", 1.),
@@ -289,6 +406,10 @@ pub(crate) fn parse_model(args: &[&str]) -> Parsed<(String, Model)> {
                     lambda: get("lambda", 0.),
                     cox_wl: 0.,
                     body: Diode {
+                        vt: crate::solver::VT,
+                        rs: 0.,
+                        eg: 1.11,
+                        xti: 3.,
                         // Preserve the channel-only DC law of legacy decks.
                         // Explicit JS enables the MOS1 default lumped fallback.
                         is: get("is", if params.contains_key("js") { 1e-14 } else { 0. }),

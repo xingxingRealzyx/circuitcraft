@@ -1,13 +1,20 @@
 //! SPICE circuit analysis, parameter studies and RV32 functional simulation.
 //! Library callers provide inputs in memory. File lookup belongs to the CLI.
 mod axis;
+mod behavior;
 mod circuit;
 pub mod digital;
 mod matrix;
+pub mod mixed;
 mod parser;
+pub mod periodic;
 mod solver;
+pub mod spectrum;
+pub mod stability;
 pub mod study;
 mod subckt;
+pub mod trace;
+mod waveform;
 
 use circuit::{Analysis, Circuit, Kind};
 pub use matrix::{Backend, DENSE_LIMIT, MAX_UNKNOWNS, MatrixInfo};
@@ -68,12 +75,18 @@ pub struct Traces<T> {
 impl<T> Traces<T> {
     fn push(&mut self, c: &Circuit, x: &[C], currents: Vec<C>, convert: fn(C) -> T) {
         for (node, &v) in c.nodes.iter().zip(x).skip(1) {
+            if node.starts_with('@') {
+                continue;
+            }
             self.voltages_v
                 .entry(node.clone())
                 .or_default()
                 .push(convert(v));
         }
         for (e, i) in c.elements.iter().zip(currents) {
+            if e.name.starts_with('@') {
+                continue;
+            }
             self.currents_a
                 .entry(e.name.clone())
                 .or_default()
@@ -210,24 +223,11 @@ impl Run<'_> {
             Analysis::Tran { step, stop } => {
                 let time_s = axis::times(circuit, step, stop)?;
                 self.reserve(time_s.len())?;
-                let mut last = self.bias()?;
                 let mut data = Traces::default();
-                data.push(
-                    circuit,
-                    &last,
-                    self.solver.currents(Mode::Bias, &last)?,
-                    real,
-                );
-                self.control.restart();
-                for pair in time_s.windows(2) {
-                    let (t0, t) = (pair[0], pair[1]);
-                    let (next, currents) = self
-                        .solver
-                        .advance(t0, t, &last, self.control)
-                        .map_err(|s| format!("t={t} s: {s}"))?;
-                    data.push(circuit, &next, currents, real);
-                    last = next;
-                }
+                self.solver
+                    .transient(&time_s, self.control, |x, currents| {
+                        data.push(circuit, x, currents, real)
+                    })?;
                 Ok(AnalysisResult::Tran { time_s, data })
             }
         }
@@ -345,7 +345,7 @@ fn report(c: &Circuit, netlist: &str, analyses: Vec<AnalysisResult>, matrix: Mat
         version: env!("CARGO_PKG_VERSION"),
         title: c.title.clone(),
         input_sha256: format!("{:x}", Sha256::digest(netlist.as_bytes())),
-        temperature_c: solver::TEMP_C,
+        temperature_c: c.temperature_c,
         matrix,
         analyses,
     }

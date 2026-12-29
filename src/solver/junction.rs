@@ -76,6 +76,10 @@ mod tests {
     #[test]
     fn slope_matches_finite_differences_with_transport_and_depletion() {
         let d = Diode {
+            vt: crate::solver::VT,
+            rs: 0.,
+            eg: 1.11,
+            xti: 3.,
             flicker: crate::circuit::Flicker { kf: 0., af: 1. },
             is: 1e-13,
             n: 1.2,

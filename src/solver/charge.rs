@@ -135,6 +135,22 @@ impl<'a> Charge<'a> {
         Ok(result)
     }
 
+    /// Seed an LC trial only from stored charge that can change at the
+    /// current bias. A reverse-saturated diffusion law can yield dQ/dV
+    /// near 1e-200 even though Q has already rounded to -TT*IS. Such a
+    /// derivative would force an unrelated inductor to start at ~1e-100 s.
+    /// The actual Jacobian, charge integration and error tests are unchanged.
+    pub(super) fn seed_capacitance(&self, x: &[C]) -> Result<f64, String> {
+        let [q, dv, du] = self.tangent(x)?;
+        if let Law::Junction(d, _) = self.law
+            && d.junction.c0 == 0.
+            && dv.abs() * d.n * d.vt <= f64::EPSILON * q.abs()
+        {
+            return Ok(0.);
+        }
+        Ok(dv.abs().max(du.abs()))
+    }
+
     pub(super) fn tangent(&self, x: &[C]) -> Result<[f64; 3], String> {
         self.evaluate(x)
             .map_err(|msg| format!("line {} ({}): {msg}", self.owner.line, self.owner.name))

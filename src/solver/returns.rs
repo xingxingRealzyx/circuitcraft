@@ -27,6 +27,7 @@ pub(super) fn validate(circuit: &Circuit, linear_ac: bool) -> Result<(), String>
     let mut islands = Components((0..circuit.nodes.len()).collect());
     for e in &circuit.elements {
         match e.kind {
+            Kind::T { p2, n2, .. } => islands.connect(p2, n2),
             Kind::I(_) => continue,
             Kind::C(_) if !linear_ac => continue,
             Kind::Q { base, .. } => islands.connect(base, e.n),

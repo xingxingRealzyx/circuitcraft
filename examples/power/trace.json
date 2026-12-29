@@ -1,0 +1,5 @@
+{
+  "netlist": "Selected diode and capacitor traces\nV1 in 0 PULSE(0 3.3 0 1u 1u 50u 100u)\nR1 in out 100\nD1 out 0 d\n.model d D(RS=1 IS=1p)\nC1 out 0 1u\n.tran 1u 200u\n.end",
+  "voltages": ["out"],
+  "currents": ["D1", "C1"]
+}

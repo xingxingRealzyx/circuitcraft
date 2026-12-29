@@ -1,4 +1,4 @@
-//! A closed subset of SPICE. No file access, expressions or command interpreter.
+//! Flat SPICE decks after static expansion. No file access or command interpreter.
 use crate::circuit::*;
 use num_complex::Complex64;
 use std::collections::HashMap;
@@ -6,6 +6,10 @@ use std::collections::HashMap;
 type Parsed<T> = Result<T, String>;
 
 pub(crate) fn parse(text: &str) -> Parsed<Circuit> {
+    parse_at(text, None)
+}
+
+pub(crate) fn parse_at(text: &str, override_c: Option<f64>) -> Parsed<Circuit> {
     let mut lines = text.lines();
     let title = lines
         .next()
@@ -17,15 +21,18 @@ pub(crate) fn parse(text: &str) -> Parsed<Circuit> {
     }
     let mut c = Circuit {
         title: title.to_owned(),
+        temperature_c: crate::solver::TEMP_C,
         nodes: vec!["0".into()],
         elements: Vec::new(),
         analyses: Vec::new(),
     };
+    let mut temperature = None;
     let mut models = HashMap::new();
     let mut pending = vec![];
     let mut nodes = HashMap::from([("0".to_string(), 0)]);
     let mut names = HashMap::new();
     let mut directives = Vec::new();
+    let mut initial = Vec::new();
     let mut ended = false;
     let mut line = 1;
     for raw in lines {
@@ -44,6 +51,28 @@ pub(crate) fn parse(text: &str) -> Parsed<Circuit> {
         match key.as_str() {
             ".end" if words.len() == 1 => ended = true,
             ".op" | ".tran" | ".ac" | ".dc" | ".noise" => directives.push((line, words)),
+            ".ic" => {
+                let [_, v, "(", name, ")", tail @ ..] = words.as_slice() else {
+                    return Err(at("expected .ic V(node)=value".into()));
+                };
+                let [value] = tail.strip_prefix(&["="]).unwrap_or(tail) else {
+                    return Err(at("expected one .ic value".into()));
+                };
+                if !v.eq_ignore_ascii_case("v") || *name == "0" {
+                    return Err(at("expected .ic V(non-ground node)".into()));
+                }
+                initial.push((line, name.to_ascii_lowercase(), number(value).map_err(at)?));
+            }
+            ".temp" => {
+                if temperature.is_some() || words.len() != 2 {
+                    return Err(at("expected a single .temp in degrees Celsius".into()));
+                }
+                let t = number(words[1]).map_err(at)?;
+                if !(-100.0..=300.0).contains(&t) {
+                    return Err(at("temperature must be within -100..300 C".into()));
+                }
+                temperature = Some(t);
+            }
             ".model" => {
                 let (model, data) = parse_model(&words[1..]).map_err(at)?;
                 if models.insert(model.clone(), data).is_some() {
@@ -58,7 +87,7 @@ pub(crate) fn parse(text: &str) -> Parsed<Circuit> {
                 if names.insert(key, pending.len()).is_some() {
                     return Err(at(format!("duplicate element {name}")));
                 }
-                pending.push((line, words));
+                pending.push((line, words, raw));
             }
         }
     }
@@ -70,9 +99,10 @@ pub(crate) fn parse(text: &str) -> Parsed<Circuit> {
             "line {line}: at least one element and one analysis are required"
         ));
     }
+    c.temperature_c = override_c.or(temperature).unwrap_or(crate::solver::TEMP_C);
     // Both models and swept sources may be defined after their first use.
-    for (line, words) in pending {
-        let node = |s: &str| {
+    for (line, words, raw) in pending {
+        let mut node = |s: &str| {
             if !identifier(s) {
                 return Err(format!("invalid node name {s}"));
             }
@@ -81,8 +111,32 @@ pub(crate) fn parse(text: &str) -> Parsed<Circuit> {
                 c.nodes.len() - 1
             }))
         };
-        let (p, n, kind) =
-            element(&words, &models, node).map_err(|e| format!("line {line}: {e}"))?;
+        let at = |e: String| format!("line {line}: {e}");
+        let (p, n, kind) = if words[0].starts_with(['E', 'e', 'G', 'g'])
+            && words
+                .get(3)
+                .is_some_and(|w| w.eq_ignore_ascii_case("value"))
+            && raw.contains('{')
+        {
+            let index = raw.find('{').unwrap();
+            let intro = tokens(raw[..index].trim());
+            if intro.len() != 4 && !(intro.len() == 5 && intro[4] == "=") {
+                return Err(at("expected VALUE {expression}".into()));
+            }
+            let p = node(words[1]).map_err(at)?;
+            let n = node(words[2]).map_err(at)?;
+            let expr = crate::behavior::parse(&raw[index..], node).map_err(at)?;
+            (
+                p,
+                n,
+                Kind::Behavior {
+                    voltage: words[0].starts_with(['E', 'e']),
+                    expr,
+                },
+            )
+        } else {
+            element_at(&words, &models, node, c.temperature_c).map_err(at)?
+        };
         c.elements.push(Element {
             name: words[0].to_owned(),
             p,
@@ -91,6 +145,54 @@ pub(crate) fn parse(text: &str) -> Parsed<Circuit> {
             line,
         });
     }
+    // Auxiliary RS branches come last so the original directive/source indices hold.
+    // @ is reserved and cannot collide with an input or a subcircuit path.
+    let mut extra = Vec::new();
+    for e in &mut c.elements {
+        if let Kind::H { control, index, .. } = &mut e.kind {
+            *index = *names.get(&control.to_ascii_lowercase()).ok_or_else(|| {
+                format!("line {}: unknown sensing voltage source {control}", e.line)
+            })?;
+        }
+        if let Kind::D(d) = &mut e.kind
+            && d.rs > 0.
+        {
+            let id = c.nodes.len();
+            c.nodes.push(format!("@junction:{}", e.name));
+            extra.push(Element {
+                name: format!("@Rs:{}", e.name),
+                p: e.p,
+                n: id,
+                kind: Kind::R(d.rs),
+                line: e.line,
+            });
+            e.p = id;
+        }
+    }
+    if !initial.is_empty()
+        && directives
+            .iter()
+            .any(|(_, w)| !w[0].eq_ignore_ascii_case(".tran"))
+    {
+        return Err(".ic is for transient analysis only".into());
+    }
+    let mut constrained = std::collections::HashSet::new();
+    for (line, name, value) in initial {
+        let p = *nodes
+            .get(&name)
+            .ok_or_else(|| format!("line {line}: unknown .ic node {name}"))?;
+        if !constrained.insert(p) {
+            return Err(format!("line {line}: duplicate .ic on {name}"));
+        }
+        extra.push(Element {
+            name: format!("@ic:{name}"),
+            p,
+            n: 0,
+            kind: Kind::Initial(value),
+            line,
+        });
+    }
+    c.elements.extend(extra);
     for (line, words) in directives {
         let a = analysis(&words, &names, &c.elements, &nodes)
             .map_err(|e| format!("line {line}: {e}"))?;
@@ -118,7 +220,7 @@ pub(crate) fn tokens(mut s: &str) -> Vec<&str> {
     words
 }
 
-fn number(token: &str) -> Parsed<f64> {
+pub(crate) fn number(token: &str) -> Parsed<f64> {
     let end = token
         .find(|c: char| !c.is_ascii_digit() && !"+-.eE".contains(c))
         .unwrap_or(token.len());
@@ -158,7 +260,7 @@ fn positive(token: &str) -> Parsed<f64> {
 }
 
 pub(crate) mod models;
-use models::{element, parse_model};
+use models::{element_at, parse_model};
 fn pwl(args: &[&str]) -> Parsed<Vec<(f64, f64)>> {
     let mut data = Vec::new();
     let mut time = None;
@@ -185,7 +287,66 @@ fn pwl(args: &[&str]) -> Parsed<Vec<(f64, f64)>> {
     Ok(data)
 }
 
-fn source(mut args: &[&str]) -> Parsed<Source> {
+fn waveform(src: &mut Source, key: &str, args: &[&str]) -> Parsed<()> {
+    let mut v = Vec::new();
+    for (i, &word) in args.iter().enumerate() {
+        if word == "," {
+            if i == 0 || i + 1 == args.len() || args[i - 1] == "," {
+                return Err(format!("empty {key} field"));
+            }
+        } else {
+            v.push(number(word)?);
+        }
+    }
+    if key.eq_ignore_ascii_case("pulse") {
+        let [low, high, delay, rise, fall, width, period] = v[..] else {
+            return Err("PULSE needs low high delay rise fall width period".into());
+        };
+        if delay < 0.
+            || rise <= 0.
+            || fall <= 0.
+            || width <= 0.
+            || period <= 0.
+            || rise + width + fall > period * (1. + 8. * f64::EPSILON)
+            || !(rise + width + fall).is_finite()
+        {
+            return Err("invalid PULSE durations or period".into());
+        }
+        src.pulse = Some(Pulse {
+            low,
+            high,
+            delay,
+            rise,
+            fall,
+            width,
+            period,
+        });
+    } else {
+        if !(3..=6).contains(&v.len()) {
+            return Err("SIN needs offset amplitude frequency [delay [damping [phase]]]".into());
+        }
+        v.resize(6, 0.);
+        let s = Sine {
+            offset: v[0],
+            amplitude: v[1],
+            hz: v[2],
+            delay: v[3],
+            damping: v[4],
+            phase: (v[5] % 360.).to_radians(),
+        };
+        if s.hz <= 0.
+            || s.delay < 0.
+            || s.damping < 0.
+            || !(s.offset.abs() + s.amplitude.abs()).is_finite()
+        {
+            return Err("invalid SIN frequency, delay, damping or range".into());
+        }
+        src.sine = Some(s);
+    }
+    Ok(())
+}
+
+fn source(mut args: &[&str], unit: char) -> Parsed<Source> {
     let mut src = Source::default();
     let (mut dc, mut ac) = (None, None);
     if args.is_empty() {
@@ -206,7 +367,10 @@ fn source(mut args: &[&str]) -> Parsed<Source> {
                 };
                 let (phase, tail) = match tail {
                     [deg, more @ ..]
-                        if !deg.eq_ignore_ascii_case("dc") && !deg.eq_ignore_ascii_case("pwl") =>
+                        if !matches!(
+                            deg.to_ascii_lowercase().as_str(),
+                            "dc" | "pwl" | "sin" | "pulse"
+                        ) =>
                     {
                         (number(deg)?.to_radians(), more)
                     }
@@ -215,25 +379,38 @@ fn source(mut args: &[&str]) -> Parsed<Source> {
                 ac = Some(Complex64::from_polar(number(mag)?, phase));
                 tail
             }
-            "pwl" if src.pwl.is_empty() => {
+            "pulse" if !src.has_waveform() && rest.first() != Some(&"(") && rest.len() >= 7 => {
+                waveform(&mut src, key, &rest[..7])?;
+                &rest[7..]
+            }
+            "pwl" | "pulse" | "sin" if !src.has_waveform() => {
                 let ["(", values @ ..] = rest else {
-                    return Err("expected PWL(...)".into());
+                    return Err(format!("expected {key}(...)"));
                 };
                 let end = values
                     .iter()
                     .position(|&w| w == ")")
-                    .ok_or("missing ')' in PWL")?;
-                src.pwl = pwl(&values[..end])?;
+                    .ok_or_else(|| format!("missing closing parenthesis in {key}"))?;
+                if key.eq_ignore_ascii_case("pwl") {
+                    src.pwl = pwl(&values[..end])?;
+                } else {
+                    waveform(&mut src, key, &values[..end])?;
+                }
                 &values[end + 1..]
             }
-            _ if dc.is_none() && ac.is_none() && src.pwl.is_empty() => {
-                dc = Some(number(key)?);
+            _ if dc.is_none() && ac.is_none() && !src.has_waveform() => {
+                let normalized = key.to_ascii_lowercase();
+                let literal = normalized
+                    .strip_suffix(&format!("{unit}dc"))
+                    .or_else(|| normalized.strip_suffix(unit))
+                    .unwrap_or(key);
+                dc = Some(number(literal)?);
                 rest
             }
             _ => return Err(format!("unsupported or duplicate source field '{key}'")),
         };
     }
-    src.dc = dc.unwrap_or_else(|| src.pwl.first().map_or(0.0, |v| v.1));
+    src.dc = dc.unwrap_or_else(|| src.initial_value());
     src.ac = ac.unwrap_or_default();
     Ok(src)
 }
@@ -385,7 +562,7 @@ mod tests {
             ".include other.cir",
             ".control",
             ".model x D(IS=0)",
-            ".model x D(RS=100)",
+            ".model x D(RS=-100)",
             ".model x D(N=2 n=1)",
             "D1 x 0 not_defined",
             "C1 x 0 -2u",

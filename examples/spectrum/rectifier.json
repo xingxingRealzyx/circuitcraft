@@ -1,0 +1,14 @@
+{
+  "source": {
+    "kind": "transient",
+    "netlist": "Half-wave rectifier, 1 kHz\nVin in 0 SIN(0 1 1k)\nD1 in out junction\n.model junction D(IS=1p N=1)\nRL out 0 1k\n.tran 5u 3m\n.end\n",
+    "probe": "voltage",
+    "target": "out",
+    "start_s": 0.001
+  },
+  "window": "rectangular",
+  "harmonics": {
+    "fundamental_hz": 1000,
+    "max_order": 10
+  }
+}

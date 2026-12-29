@@ -1,5 +1,5 @@
 //! Tangent models shared by Newton stamping, AC and reported terminal currents.
-use super::{C, Diode, Element, Kind, Matrix, VT};
+use super::{C, Diode, Element, Kind, Matrix};
 use crate::circuit::{Bipolar, Mos};
 
 #[derive(Clone, Copy)]
@@ -112,6 +112,20 @@ impl Element {
     pub(super) fn flows(&self, x: &[C]) -> Result<(Flow, Option<Flow>), String> {
         let (p, n) = (self.p, self.n);
         Ok(match self.kind {
+            Kind::S { plus, minus, model } => {
+                let port = Drop(p, n);
+                let ctrl = Drop(plus, minus);
+                let (g, dg) = model.conductance(ctrl.v(x).re);
+                let v = port.v(x).re;
+                (
+                    Flow {
+                        port,
+                        value: v * g,
+                        terms: [(port, g), (ctrl, v * dg)],
+                    },
+                    None,
+                )
+            }
             Kind::D(d) => (Flow::diode(d, Drop(p, n), 1., x)?, None),
             Kind::M { gate, model, .. } => {
                 // Only the channel swaps source and drain. The bulk diode
@@ -133,7 +147,7 @@ impl Element {
         let limit = |j: Diode, d: Drop, sign: f64| {
             let old = sign * d.v(x).re;
             let new = sign * d.v(next).re;
-            let upper = old.max(0.) + 4. * j.n * VT;
+            let upper = old.max(0.) + 4. * j.n * j.vt;
             if new > upper {
                 (upper - old) / (new - old)
             } else {

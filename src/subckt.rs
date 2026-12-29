@@ -5,13 +5,19 @@ use crate::{
     parser::{
         identifier,
         models::{Model, element, parse_model},
-        tokens,
     },
 };
 use std::{
     borrow::Cow,
     collections::{BTreeMap, HashMap, HashSet},
 };
+
+mod behavioral;
+mod expression;
+mod parameters;
+mod statements;
+use expression::Expression;
+use parameters::{Budget, Frame, Parameters, Values};
 
 const MAX_DEPTH: usize = 32;
 const MAX_LINES: usize = 32_768;
@@ -23,6 +29,9 @@ type Res<T> = Result<T, String>;
 struct Line<'a> {
     number: usize,
     words: Vec<&'a str>,
+    expr: Vec<(usize, Expression)>,
+    assignments: Parameters,
+    behavioral: Option<behavioral::Template<'a>>,
 }
 
 impl Line<'_> {
@@ -39,9 +48,10 @@ impl Line<'_> {
         match self.prefix() {
             b'd' => (2, true),
             b'q' => (3, true),
-            b'm' => (4, true),
+            b'm' | b's' => (4, true),
             b'a' => (5, true),
-            b'e' => (4, false),
+            b'e' | b'g' if self.behavioral.is_some() => (2, false),
+            b'e' | b'g' | b't' => (4, false),
             _ => (2, false),
         }
     }
@@ -53,6 +63,8 @@ struct Scope<'a> {
     pins: Vec<&'a str>,
     lines: Vec<Line<'a>>,
     models: HashMap<String, Model>,
+    parameters: Parameters,
+    defaults: Values,
     names: HashSet<String>,
 }
 
@@ -65,7 +77,7 @@ fn valid_name(s: &str) -> bool {
 }
 
 impl<'a> Scope<'a> {
-    fn definition(line: &Line<'a>) -> Res<Self> {
+    fn definition(line: Line<'a>) -> Res<Self> {
         let [_, name, pins @ ..] = line.words.as_slice() else {
             return Err(line.error("expected .subckt name pins"));
         };
@@ -81,29 +93,29 @@ impl<'a> Scope<'a> {
         Ok(Self {
             name,
             pins: pins.to_vec(),
+            parameters: line.assignments,
             ..Self::default()
         })
     }
 
-    fn push(&mut self, line: Line<'a>) -> Res<()> {
+    fn push(&mut self, line: Line<'a>, hierarchical: bool) -> Res<()> {
         let name = line.words[0];
-        if name.eq_ignore_ascii_case(".model") {
-            let (id, model) = parse_model(&line.words[1..]).map_err(|e| line.error(e))?;
-            if !valid_name(&id) || self.models.insert(id.clone(), model).is_some() {
-                return Err(line.error(format!("invalid or duplicate model {id}")));
-            }
-        } else if line.prefix() == b'.' {
-            if !self.name.is_empty() {
+        if line.prefix() == b'.' {
+            if !self.name.is_empty()
+                && !name.eq_ignore_ascii_case(".model")
+                && !name.eq_ignore_ascii_case(".ic")
+            {
                 return Err(line.error(format!("unsupported subcircuit directive {name}")));
             }
         } else {
-            if !valid_name(name) || !self.names.insert(name.to_ascii_lowercase()) {
+            let valid = if hierarchical { valid_name } else { identifier };
+            if !valid(name) || !self.names.insert(name.to_ascii_lowercase()) {
                 return Err(line.error(format!("invalid or duplicate element {name}")));
             }
             if line.prefix() == b'x'
                 && (line.words.len() < 3 || line.words[1..].iter().any(|s| !valid_name(s)))
             {
-                return Err(line.error("expected Xname nodes subcircuit without parameters"));
+                return Err(line.error("expected Xname nodes subcircuit [PARAMS: key=value]"));
             }
         }
         self.lines.push(line);
@@ -114,36 +126,105 @@ impl<'a> Scope<'a> {
         self.models.contains_key(&name.to_ascii_lowercase())
     }
 
+    // Parse default model cards even in unused definitions. Actual instances
+    // are parsed again by the flat parser after their overrides are applied.
+    fn collect_models(
+        &mut self,
+        frame: &Frame<'_>,
+        budget: &mut Budget,
+        hierarchical: bool,
+    ) -> Res<()> {
+        for line in self
+            .lines
+            .iter()
+            .filter(|l| l.words[0].eq_ignore_ascii_case(".model"))
+        {
+            let mut storage = Vec::new();
+            let w = line.rendered(frame, budget, &mut storage)?;
+            let (id, model) = parse_model(&w[1..]).map_err(|e| line.error(e))?;
+            if (hierarchical && !valid_name(&id)) || self.models.insert(id.clone(), model).is_some()
+            {
+                return Err(line.error(format!("invalid or duplicate model {id}")));
+            }
+        }
+        Ok(())
+    }
+
     // Reuse the flat parser even for unused definitions. Simulated terminal
     // indices only have to preserve equality within this primitive.
-    fn validate(&self, defs: &Definitions<'_>, global: &Self) -> Res<()> {
+    fn validate(
+        &self,
+        defs: &Definitions<'_>,
+        global: &Self,
+        frame: &Frame<'_>,
+        budget: &mut Budget,
+        hierarchical: bool,
+    ) -> Res<()> {
         for line in &self.lines {
-            let w = &line.words;
-            match line.prefix() {
-                b'.' => continue,
-                b'x' => {
-                    let target = w.last().unwrap();
-                    let sub = defs
-                        .get(&target.to_ascii_lowercase())
-                        .ok_or_else(|| line.error(format!("unknown subcircuit {target}")))?;
-                    if w.len() - 2 != sub.pins.len() {
-                        return Err(line.error(format!(
-                            "{} expects {} pins",
-                            sub.name,
-                            sub.pins.len()
-                        )));
-                    }
-                    continue;
+            if line.prefix() == b'.' && !line.words[0].eq_ignore_ascii_case(".ic") {
+                continue;
+            }
+            let mut storage = Vec::new();
+            let w = line.rendered(frame, budget, &mut storage)?;
+            if line.prefix() == b'x' {
+                let target = w.last().unwrap();
+                let sub = defs
+                    .get(&target.to_ascii_lowercase())
+                    .ok_or_else(|| line.error(format!("unknown subcircuit {target}")))?;
+                line.assignments
+                    .overrides(&sub.parameters, frame, budget)
+                    .map_err(|e| line.error(e))?;
+                if w.len() - 2 != sub.pins.len() {
+                    return Err(line.error(format!(
+                        "{} expects {} pins",
+                        sub.name,
+                        sub.pins.len()
+                    )));
                 }
-                _ => {}
+                continue;
+            }
+            let valid = if hierarchical { valid_name } else { identifier };
+            if line.prefix() == b'.' {
+                if !matches!(w.as_ref(),[_,v,"(",pin,")",value] | [_,v,"(",pin,")","=",value]
+                    if v.eq_ignore_ascii_case("v") && valid(pin) && *pin!="0" && crate::parser::number(value).is_ok())
+                {
+                    return Err(line.error("expected .ic V(node) [=] voltage"));
+                }
+                continue;
+            }
+            if line.prefix() == b'h'
+                && (w.len() != 5
+                    || !w[3].starts_with(['v', 'V'])
+                    || !valid(w[3])
+                    || !self.names.contains(&w[3].to_ascii_lowercase()))
+            {
+                return Err(
+                    line.error("H requires an independent voltage source in the same scope")
+                );
             }
             let (count, modeled) = line.shape();
-            if w.len() <= count || !w[1..=count].iter().all(|s| valid_name(s)) {
+            if w.len() <= count || !w[1..=count].iter().all(|s| valid(s)) {
                 return Err(line.error("invalid or missing terminals"));
+            }
+            if let Some(template) = &line.behavioral {
+                let raw = template
+                    .render(frame, budget, str::to_owned, hierarchical)
+                    .map_err(|e| line.error(e))?;
+                let mut nodes = HashMap::new();
+                crate::behavior::parse(&raw, |n| {
+                    let index = nodes.len() + 1;
+                    Ok(if n == "0" {
+                        0
+                    } else {
+                        *nodes.entry(n.to_ascii_lowercase()).or_insert(index)
+                    })
+                })
+                .map_err(|e| line.error(e))?;
+                continue;
             }
             let local = modeled && w.get(count + 1).is_some_and(|m| self.local_model(m));
             let models = if local { &self.models } else { &global.models };
-            element(w, models, |n| {
+            element(&w, models, |n| {
                 w[1..=count]
                     .iter()
                     .position(|s| s.eq_ignore_ascii_case(n))
@@ -189,6 +270,7 @@ struct Output {
     deck: String,
     visits: usize,
     binding_bytes: usize,
+    budget: Budget,
 }
 
 impl Output {
@@ -206,6 +288,7 @@ impl Output {
         scope: &Scope<'_>,
         path: &str,
         pins: &HashMap<String, String>,
+        frame: &Frame<'_>,
     ) -> Res<()> {
         let node = |s: &str| {
             if s == "0" || path.is_empty() {
@@ -221,7 +304,8 @@ impl Output {
             if self.visits > MAX_LINES {
                 return Err(line.error("subcircuit expansion exceeds 32768 statements"));
             }
-            let w = &line.words;
+            let mut storage = Vec::new();
+            let w = line.rendered(frame, &mut self.budget, &mut storage)?;
             if line.prefix() == b'x' {
                 let sub = &defs[&w.last().unwrap().to_ascii_lowercase()];
                 let child_path = format!("{path}{}:", w[0]);
@@ -239,10 +323,34 @@ impl Output {
                     }
                     pins.insert(formal.to_ascii_lowercase(), net);
                 }
-                self.emit(defs, sub, &child_path, &pins)?;
+                let overrides = line
+                    .assignments
+                    .overrides(&sub.parameters, frame, &mut self.budget)
+                    .map_err(|e| line.error(e))?;
+                let locals = sub
+                    .parameters
+                    .resolve(frame.globals, overrides, &mut self.budget)
+                    .map_err(|e| line.error(e))?;
+                self.emit(
+                    defs,
+                    sub,
+                    &child_path,
+                    &pins,
+                    &Frame {
+                        globals: frame.globals,
+                        locals: &locals,
+                    },
+                )?;
                 continue;
             }
             self.write("\n")?;
+            if w[0].eq_ignore_ascii_case(".ic") {
+                self.write(".ic V(")?;
+                self.write(&node(w[3]))?;
+                self.write(") = ")?;
+                self.write(w.last().unwrap())?;
+                continue;
+            }
             let (count, modeled) = line.shape();
             for (i, &word) in w.iter().enumerate() {
                 if i != 0 {
@@ -251,7 +359,7 @@ impl Output {
                 if path.is_empty() {
                     self.write(word)?;
                 } else if line.prefix() == b'.' {
-                    // .model is the only directive allowed inside a definition.
+                    // .ic has already been emitted above. Only .model remains.
                     if i == 1 {
                         self.write(path)?;
                     }
@@ -264,11 +372,22 @@ impl Output {
                 } else if i <= count {
                     self.write(&node(word))?;
                 } else {
+                    if line.prefix() == b'h' && i == 3 {
+                        self.write("V:")?;
+                        self.write(path)?;
+                    }
                     if modeled && i == count + 1 && scope.local_model(word) {
                         self.write(path)?;
                     }
                     self.write(word)?;
                 }
+            }
+            if let Some(template) = &line.behavioral {
+                let expr = template
+                    .render(frame, &mut self.budget, node, !path.is_empty())
+                    .map_err(|e| line.error(e))?;
+                self.write(" ")?;
+                self.write(&expr)?;
             }
         }
         Ok(())
@@ -278,43 +397,54 @@ impl Output {
 pub(crate) fn expand(text: &str) -> Res<Cow<'_, str>> {
     let mut lines = text.lines();
     let title = lines.next().unwrap_or("");
-    if !lines.clone().any(|raw| {
+    let hierarchical = lines.clone().any(|raw| {
         let s = raw.trim_start();
         s.starts_with(['x', 'X'])
             || s.get(..5).is_some_and(|w| w.eq_ignore_ascii_case(".ends"))
             || s.get(..7)
                 .is_some_and(|w| w.eq_ignore_ascii_case(".subckt"))
-    }) {
+    });
+    if !hierarchical
+        && !lines.clone().any(|raw| {
+            let s = raw.trim_start();
+            !s.starts_with('*')
+                && (s.starts_with('+')
+                    || s.contains(['{', '}'])
+                    || s.get(..6).is_some_and(|w| w.eq_ignore_ascii_case(".param")))
+        })
+    {
         return Ok(Cow::Borrowed(text));
     }
-
+    let logical = statements::logical_lines(lines)?;
     let mut root = Scope::default();
     let mut current: Option<Scope<'_>> = None;
     let mut defs = Definitions::new();
     let mut ended = false;
-    let mut count = 0;
-    for (i, raw) in lines.enumerate() {
-        let raw = raw.trim();
-        if raw.is_empty() || raw.starts_with('*') {
+    for (number, raw) in &logical {
+        if ended {
+            return Err(format!("line {number}: unexpected data after .end"));
+        }
+        if raw
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .eq_ignore_ascii_case(".param")
+        {
+            current
+                .as_mut()
+                .unwrap_or(&mut root)
+                .parameters
+                .add(&raw[6..], *number, false)
+                .map_err(|e| format!("line {number}: {e}"))?;
             continue;
         }
-        count += 1;
-        let line = Line {
-            number: i + 2,
-            words: tokens(raw),
-        };
-        if count > MAX_LINES {
-            return Err(line.error("hierarchical netlist exceeds 32768 statements"));
-        }
-        if ended {
-            return Err(line.error("unexpected data after .end"));
-        }
+        let line = Line::parse(raw, *number).map_err(|e| format!("line {number}: {e}"))?;
         match line.words[0].to_ascii_lowercase().as_str() {
             ".subckt" => {
                 if current.is_some() {
                     return Err(line.error("nested .subckt definitions are unsupported"));
                 }
-                current = Some(Scope::definition(&line)?);
+                current = Some(Scope::definition(line)?);
             }
             ".ends" => {
                 let sub = current
@@ -338,22 +468,58 @@ pub(crate) fn expand(text: &str) -> Res<Cow<'_, str>> {
             }
             key => {
                 ended = key == ".end";
-                current.as_mut().unwrap_or(&mut root).push(line)?;
+                current
+                    .as_mut()
+                    .unwrap_or(&mut root)
+                    .push(line, hierarchical)?;
             }
         }
     }
     if let Some(sub) = current {
         return Err(format!("missing .ends for {}", sub.name));
     }
-    for scope in std::iter::once(&root).chain(defs.values()) {
-        scope.validate(&defs, &root)?;
+    let mut output = Output::default();
+    let empty = Values::new();
+    let globals = root
+        .parameters
+        .resolve(&empty, Values::new(), &mut output.budget)?;
+    let root_frame = Frame {
+        globals: &globals,
+        locals: &empty,
+    };
+    root.collect_models(&root_frame, &mut output.budget, hierarchical)?;
+    root.validate(&defs, &root, &root_frame, &mut output.budget, hierarchical)?;
+    for sub in defs.values_mut() {
+        let defaults = sub
+            .parameters
+            .resolve(&globals, Values::new(), &mut output.budget)?;
+        sub.collect_models(
+            &Frame {
+                globals: &globals,
+                locals: &defaults,
+            },
+            &mut output.budget,
+            true,
+        )?;
+        sub.defaults = defaults;
+    }
+    for sub in defs.values() {
+        sub.validate(
+            &defs,
+            &root,
+            &Frame {
+                globals: &globals,
+                locals: &sub.defaults,
+            },
+            &mut output.budget,
+            true,
+        )?;
     }
     let mut depths = HashMap::new();
     for scope in defs.values() {
         scope.depth(&defs, &mut HashSet::new(), &mut depths)?;
     }
-    let mut output = Output::default();
     output.write(title)?;
-    output.emit(&defs, &root, "", &HashMap::new())?;
+    output.emit(&defs, &root, "", &HashMap::new(), &root_frame)?;
     Ok(Cow::Owned(output.deck))
 }

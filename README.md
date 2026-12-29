@@ -28,6 +28,20 @@ target/release/circuitcraft solve examples/orion-reset.cir > target/reset.json
 
 已支持工作点、直流扫描、交流扫频、瞬态分析、[层级子电路](docs/subcircuits.md)和基础有源模型。正值 RLC 可做[单参数扫描、容差角点及带种子的蒙特卡洛](docs/study.md)。
 
+**开发版仿真工具** 通过 Rust 和 CLI 使用。桌面工作台和已发布的 0.6.0 预览包尚未集成这些入口。
+
+| 任务 | 命令 | 样例与使用说明 |
+| --- | --- | --- |
+| 验证启动峰值、负载阶跃、纹波及稳态 | `periodic`、`solve` | [同步降压与闭环 PI 控制](docs/power.md) |
+| 长瞬态只保存指定波形 | `check-trace`、`trace` | [探针请求](examples/power/trace.json) |
+| 检查偏置、器件容差、温漂和带内噪声 | `check-study`、`study` | [有源件实例](docs/active-study.md)和[温度扫描](docs/study.md) |
+| 分析频谱、谐波与失真 | `spectrum` | [整流器和采样记录](docs/spectrum.md) |
+| 检查交流反馈裕度 | `stability` | [三极点开环扫频](docs/stability.md) |
+| 联合求解模拟网络与同步逻辑 | `check-mixed`、`mixed` | [迟滞控制、分频和 ΣΔ](docs/mixed.md) |
+| 复核层级模型与自有库 | `check`、`solve`、离线脚本 | [参数传递](docs/subcircuits.md)、[行为源](docs/behavior.md)、[器件审计](docs/library-coverage.md)、[输出电容](docs/output-network.md) |
+
+运行 `python3 -B tools/verify_advanced.py --bin target/release/circuitcraft` 可复验开发版示例。加入 `--matrix sparse` 可强制稀疏求解。原厂完整启动的[对照试验](docs/vendor-startup.md)单列，需有授权的本地模型。
+
 **开发版源码**新增 [MOS 体二极管](docs/charge.md#mos-体二极管)的正反偏、交流和瞬态分析。与 ngspice 47 对照时，[自动选择](tests/ngspice-47.json)和[强制稀疏](tests/ngspice-47-sparse.json)分别通过 14 个样例的 49 项检查，每组覆盖 11,538 个采样点。
 
 0.6.0 新增[噪声分析](docs/noise.md)。用 [20 Hz 至 22.05 kHz 前置放大器](examples/audio/preamp.cir)可查看输出频谱、输入等效频谱、带内有效值和各器件的贡献。两套后端分别通过[8 个噪声网表对照](docs/noise-reference.md)，每套覆盖 748 个频点和 26 项独立噪声源积分。
@@ -39,7 +53,7 @@ target/release/circuitcraft solve examples/orion-reset.cir > target/reset.json
 [Orion 复位示例](examples/orion-reset.cir)可核对理想 RC 波形，芯片启动和整板电源行为仍需对应器件模型及实测验证。
 
 - **P2 验证真实器件。** 优先用获准使用的器件模型验证子电路解析、引脚映射和波形，逐项扩展厂商 SPICE 语法。下一步需要核对实测的 MOS 体二极管压降与反向恢复，补充弱反型和 BJT 高注入模型。
-- **P3 扩大求解规模。** 继续优化高连接度网络的稀疏填充，扩展噪声参数研究、有源器件参数研究、温漂与相关容差，评估独立图形工作台。
+- **P3 扩大求解规模。** 继续优化高连接度网络的稀疏填充，补充相关容差和有源温漂参数，评估独立图形工作台。
 - **P4 验证分发流程。** 检查独立 CLI 与 PCBCraft 随附求解器的版本兼容性、跨平台安装和升级回退。
 
 ## 更多命令行示例
@@ -77,7 +91,7 @@ Rust 求解入口为 `circuitcraft::solve(&str) -> Result<Report, String>`。库
 
 ## 参数研究
 
-用 [分压器样例](examples/divider-study.json) 单独预检和运行。可在工作点、直流、交流和瞬态分析上叠加单参数扫描、容差角点或带种子的蒙特卡洛。每次保留完整标称波形、各组实际参数、测量值、合格判定和分位数。详见[输入与复现实验](docs/study.md)。
+用 [分压器样例](examples/divider-study.json) 单独预检和运行。开发版可在工作点、直流、交流、瞬态和噪声分析上叠加单参数扫描、容差角点、带种子的蒙特卡洛或温度研究。每次保留完整标称波形、各组实际参数、测量值、合格判定和分位数。详见[输入与复现实验](docs/study.md)。
 
 ```sh
 target/release/circuitcraft check-study examples/divider-study.json
@@ -92,20 +106,23 @@ target/release/circuitcraft study examples/divider-study.json > target/divider.j
 |---|---|
 | `R1 a b 10k`、`L1 a b 1m`、`C1 a b 1u` | 正值理想电阻、电感、电容 |
 | `V1 a 0 DC 0 AC 1 90 PWL(0 0 100u 3.3)` | 独立源，交流幅度 1、相位 90°。分段线性激励的时间点严格递增，区间外保持端值 |
-| `I1 0 a 1m` | 独立电流源，支持与电压源相同的 DC、AC 和 PWL 字段 |
-| `D1 a 0 demo` 和 `.model demo D(IS=1p N=1.5)` | Shockley 二极管，阳极在前，默认 IS 为 1e-14 A、N 为 1，固定 27 °C |
+| `I1 0 a 1m` | 独立电流源，支持与电压源相同的 DC、AC、PWL、PULSE 和 SIN 字段 |
+| `D1 a 0 demo` 和 `.model demo D(IS=1p N=1.5)` | Shockley 二极管，阳极在前，默认 IS 为 1e-14 A、N 为 1，默认 27 °C |
 | `M1 d g s s ch W=2u L=1u` | NMOS 或 PMOS，衬底与源极相连 |
 | `Q1 c b e tr` | NPN 或 PNP，顺序为集电极、基极、发射极 |
 | `E1 out 0 plus minus 100k` | 理想电压控制电压源，可取负增益 |
 | `A1 out plus minus hi lo op` | CircuitCraft 五端单极点运放，hi、lo 是供电节点 |
 | `X1 in fb out gaincell` | 按位置连接的[子电路](docs/subcircuits.md)，支持前向引用、分层调用和局部模型 |
+| `.param f=1k`、`V1 a 0 SIN(0 1 {f})` | [参数与层级作用域](docs/subcircuits.md) |
+| `G1 a 0 p n 1m`、`H1 b 0 V1 100` | 跨导与跨阻源，E/G 还支持 [VALUE](docs/behavior.md) |
+| `.temp 85`、`.ic V(out)=1` | 工作温度、瞬态初始电压。参见[电源和激励](docs/power.md)中的 PULSE、SW、VSWITCH、T 等 |
 | `.op` | 直流工作点，电感短路，电容开路 |
 | `.dc V1 0 3.3 0.1` | 对一只独立源做等步长直流扫描，可反向 |
 | `.ac lin 51 1 100`、`.ac dec 10 1 1k` | 线性扫频的总点数或每十倍频程的点数。含非线性器件时先计算直流偏置，再线性化 |
 | `.noise V(out) VIN dec 40 20 22050` | [噪声分析](docs/noise.md)，支持差分电压输出与独立电压源或电流源输入，包含频带终点 |
 | `.tran 10u 50m` | 输出间隔和终止时间，单位为秒。从直流工作点开始，额外保留激励折点和终点 |
 
-省略 DC 时取 PWL 首值，无 PWL 则取零。未设置交流幅度的源在 `.ac` 中置零。`.noise` 独立计算所选源的单位传递函数。扫描独立运行，不修改其他分析的输入。只接受明确支持的器件与模型参数。行为表达式、参数传递、任意厂商语法、外部文件和控制脚本暂不可用。遇到不支持的器件或指令会返回错误。
+省略 DC 时取瞬态激励在零时刻的值，无波形则取零。未设置交流幅度的源在 `.ac` 中置零。`.noise` 独立计算所选源的单位传递函数。扫描独立运行，不修改其他分析的输入。只接受明确支持的器件与模型参数。开发版接受受限的静态参数和 E/G 行为表达式。外部文件、控制脚本及任意厂商扩展不在支持范围。遇到不支持的器件或指令会返回错误。
 
 ## 有源模型
 
@@ -133,7 +150,7 @@ target/release/circuitcraft study examples/divider-study.json > target/divider.j
 
 使用改进节点分析法，保留理想电压源、电容和电感的支路电流。每项分析先检查回流路径。两套复数求解器均使用行缩放、部分选主元和原方程残差检查。稀疏 LU 另按活动列的非零元数调整消元顺序，矩阵系数完全相同时复用分解。非线性器件使用牛顿迭代和结电压步进限制，检查增量与支路电流残差。奇异、数值溢出或 100 步内未收敛会返回诊断。
 
-瞬态采用两阶段 TR-BDF2。输出间隔规定报告的采样时间，内部可以自适应缩短积分步长。每次试算比较一个整步和两个半步得到的电容电压、电感电流和运放内部极点电压。差值超过绝对容差（电压 1e-10 V，电流 1e-13 A）与相对容差（1e-9）之和时，从上次接受的状态缩步重算。通过后采用两个半步的结果。含电感和电容时，在起点和 PWL 折点按最小电感、电容估计初始时间尺度，降低大步长掩盖快速振荡的风险。非平坦的 PWL 斜坡至少划分八个积分区间。直流初值与零时刻激励不同时，起步使用后向欧拉。另对非线性电荷支路核对控制电压、平滑区的位移电流及 MOS 截止边界，见[步长与收敛](docs/charge.md#步长与收敛)。
+瞬态采用两阶段 TR-BDF2。输出间隔规定报告的采样时间，内部可以自适应缩短积分步长。每次试算比较一个整步和两个半步得到的电容电压、电感电流和运放内部极点电压。差值超过绝对容差（电压 1e-10 V，电流 1e-13 A）与相对容差（1e-9）之和时，从上次接受的状态缩步重算。通过后采用两个半步的结果。含电感和电容时，在起点和 PWL 折点按最小电感、电容估计初始时间尺度，降低大步长掩盖快速振荡的风险。非平坦的 PWL 斜坡至少划分八个积分区间。直流初值与零时刻激励不同时，起步使用后向欧拉。瞬态牛顿迭代不收敛时，先用后向欧拉重试，再按需缩步最多八次。重试仍需通过整步与两个半步的误差检查。另对非线性电荷支路核对控制电压、平滑区的位移电流及 MOS 截止边界，见[步长与收敛](docs/charge.md#步长与收敛)。
 
 输出仍保留指定采样点、激励折点和终点。内部误差检验不保证全程误差上界，稀疏输出也可能漏掉两个采样点之间的峰值。核对峰值时请加密输出复算。以 [Orion 复位](examples/orion-reset.cir) 为例，把输出间隔改为 50 ms 后仍会保留 100 µs 的上升沿终点和 50 ms 的终值，后者约为 3.27765 V。
 

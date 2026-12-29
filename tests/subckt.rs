@@ -117,10 +117,10 @@ fn rejects_invalid_scopes_even_when_unused() {
         (".subckt f p\n.subckt g q", "nested .subckt"),
         (".subckt f p P", "duplicate subcircuit pin"),
         (".subckt f p 0", "invalid"),
-        (".subckt f p PARAMS: k=3", "invalid"),
+        (".subckt f p PARAMS: 9k=3", "invalid"),
         (
             ".subckt f p\nR1 p 0 1k\n.ends\nX1 a f r=2",
-            "without parameters",
+            "unknown or private parameter",
         ),
         (".subckt f p\nR1 p 0 1k\n.ends\nX1 a b f", "expects 1 pins"),
         (

@@ -1,0 +1,8 @@
+Loaded Schottky diode test
+V1 in 0 3.3
+D1 in out d
+.model d D(IS=1u RS=50m N=1.05 EG=0.69 XTI=2)
+R1 out 0 10 TC1=100u
+.temp 85
+.op
+.end

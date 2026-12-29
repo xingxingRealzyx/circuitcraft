@@ -1,0 +1,20 @@
+Parametric two-stage low-pass, driven by an ideal AC source
+.param fc=1k Cstage=100n
+Vdrive in 0 DC 1 AC 1
+Xlow in low Filter params: corner={fc}
+Xhigh in high Filter corner={4*fc}
+.subckt Filter in out PARAMS: corner=1k
++ cap={Cstage}
+.param r={1/(2*pi*corner*cap)}
+Xbuf in tap BufferedRC r={r} c={cap}
+Xout tap out BufferedRC PARAMS:
++ r={r} c={cap}
+.ends Filter
+.subckt BufferedRC src dst params: r=1k c=100n
+Rf src raw {r}
+Cf raw 0 {c}
+Ebuf dst 0 raw 0 1
+.ends BufferedRC
+.op
+.ac dec 40 10 100k
+.end

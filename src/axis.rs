@@ -98,10 +98,42 @@ pub(crate) fn times(circuit: &Circuit, step: f64, stop: f64) -> Result<Vec<f64>,
     }
     let mut axis = sweep(0.0, stop, step)?;
     axis.push(stop);
+    let base = axis.len();
     // Always land on source breakpoints, including ramps shorter than a time step.
     for e in &circuit.elements {
         if let Kind::V(s) | Kind::I(s) = &e.kind {
-            axis.extend(s.pwl.iter().map(|p| p.0).filter(|&t| t > 0.0 && t < stop));
+            s.corners(stop, &mut axis)?;
+        }
+    }
+    // Resolve incident edges at the far port of each distinct line.
+    // Reflections thereafter use the accepted dense history.
+    let mut delays: Vec<_> = circuit
+        .elements
+        .iter()
+        .filter_map(|e| match e.kind {
+            Kind::T { delay, .. } => Some(delay),
+            _ => None,
+        })
+        .collect();
+    delays.sort_unstable_by(f64::total_cmp);
+    delays.dedup();
+    let corners = axis.len();
+    for delay in delays {
+        if stop / delay > 1_000_000. {
+            return Err("transmission line exceeds integration budget".into());
+        }
+        if delay >= stop {
+            continue;
+        }
+        if axis.len() + corners - base + 1 > 4 * MAX_POINTS {
+            return Err("too many delayed breakpoints".into());
+        }
+        axis.push(delay);
+        for k in base..corners {
+            let t = axis[k] + delay;
+            if t < stop {
+                axis.push(t)
+            }
         }
     }
     axis.sort_unstable_by(f64::total_cmp);
