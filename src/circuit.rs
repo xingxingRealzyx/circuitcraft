@@ -118,6 +118,8 @@ pub(crate) struct Diode {
     pub flicker: Flicker,
     pub is: f64,
     pub n: f64,
+    pub isr: f64, // generation/recombination saturation current, A; zero disables
+    pub nr: f64,
     pub vt: f64,
     pub rs: f64,
     pub eg: f64,
@@ -310,6 +312,21 @@ impl Diode {
             if !self.is.is_finite() || self.is <= 0. {
                 return Err("junction current outside representable temperature range".into());
             }
+        }
+        if self.isr > 0. {
+            let log_scale = (self.xti * ratio.ln() + self.eg * (ratio - 1.) / self.vt) / self.nr;
+            self.isr *= log_scale.exp();
+            // Silicon built-in potential at T, referenced to the model's
+            // nominal VJ. Only the extended diode model enables this law.
+            let nominal = crate::solver::TEMP_C + 273.15;
+            let band_gap = |t: f64| 1.16 - 7.02e-4 * t * t / (t + 1108.);
+            let old = self.junction.potential;
+            let vj = band_gap(c + 273.15) + ratio * (old - band_gap(nominal))
+                - 3. * self.vt * ratio.ln();
+            if !self.isr.is_finite() || self.isr <= 0. || !vj.is_finite() || vj <= 0. {
+                return Err("diode recombination outside representable temperature range".into());
+            }
+            self.junction.potential = vj;
         }
         Ok(self)
     }

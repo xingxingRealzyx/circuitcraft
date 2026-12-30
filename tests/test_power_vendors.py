@@ -16,7 +16,8 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 import check_power_vendors as batch
-from power_cases import CASES, MissingModel, fixtures, numbered, vendor_bytes, verify_template
+from power_cases import (CASES, MissingModel, feedforward_part, fixtures, normalize_vendor,
+                         numbered, vendor_bytes, verify_template)
 import power_metrics as metrics
 
 
@@ -30,6 +31,7 @@ def fixture(key):
     catalog = {"C1": dict(part=chip)}
     parts = [dict(ref="U1", part_id="C1", mpn=case.mpn, pins=numbered(case.nets))]
     nets = {"in": "VIN", "out": "VOUT", "sw": "SW", "fb": "FB", "pg": "PG", "0": "GND", "bias": "VBIAS"}
+    nets.update(sw1="SW1", sw2="SW2", divh="DIVH", divl="DIVL", ilm="ILM", flt="FLT_N", vio="VIO", vina="VINA")
     for k, component in enumerate(case.passives, 2):
         name, a, b, value = component.split()
         pid = "C" + str(k)
@@ -37,13 +39,14 @@ def fixture(key):
         catalog[pid] = dict(part=dict(part_id=pid, mpn=name, pin_names=numbered("1 2"),
                                       pin_pads={"1": ["1"], "2": ["2"]}),
                             nominal=dict(basis="nominal", part_id=pid, symbol_pins=["1", "2"],
-                                         element=name[0], value_si=float(value[:-1]) *
-                                         (1e3 if value.endswith("k") else 1e-6)))
+                                         element=name[0], value_si=float(value) if value.isdigit() else
+                                         float(value[:-1]) * (1e3 if value.endswith("k") else 1e-6)))
     ratings = {"vin": case.vin, "iout": case.load_ma / 1000}
-    if key not in ("switch", "slew", "bias"):
+    if key not in ("switch", "slew", "bias", "efuse"):
         ratings["vout"] = case.vout
     inputs = {n: dict(default=x, min=x, max=x, unit="A" if n == "iout" else "V") for n, x in ratings.items()}
     extra = {"buck": ["PG"], "switch": ["ON"], "slew": ["ON"], "bias": ["ON", "VBIAS"], "always": []}
+    extra.update(efuse=["EN", "VIO", "FLT_N"], fixed=[], adjustable=[], filtered=[])
     ports = ["GND", "VIN", "VOUT"] + extra.get(key, ["EN"])
     return case, dict(format="pcbcraft.application/1", revision=1, state="reviewed", inputs=inputs,
                       parts=parts, ports=ports), descriptor, catalog
@@ -66,7 +69,7 @@ def signal(case):
 class Fixtures(unittest.TestCase):
     def test_external_and_staged_model_must_have_identical_bytes(self):
         raw = b".subckt DEMO_TRANS A B\r\n+ C D\r\n.ends\r\n"
-        case = replace(CASES["ldo"], chip="DEMO", ports="A B C D", model_sha256=sha256(raw).hexdigest())
+        case = replace(CASES["ldo"], chip="DEMO", ports="A B C D", order="1234", model_sha256=sha256(raw).hexdigest())
         with tempfile.TemporaryDirectory() as work:
             root = Path(work).resolve()
             with self.assertRaises(MissingModel):
@@ -111,6 +114,63 @@ class Fixtures(unittest.TestCase):
         self.assertNotEqual(CASES["ldo18"].model_sha256, CASES["ldo28"].model_sha256)
         self.assertNotEqual(CASES["ldo18"].vout, CASES["ldo28"].vout)
 
+    def test_converter_pin_order_and_oracle_options(self):
+        pins = dict(adjustable="in fb sw1 sw2 in in out 0 in 0 0", fixed="in out sw1 sw2 in in out 0 in 0 0",
+                    filtered="out sw2 0 sw1 in vina vina vina 0 fb", efuse="nc en flt 0 0 ilm out in in",
+                    boost="sw in en 0 out fb")
+        for key, ports in pins.items():
+            with self.subTest(key=key):
+                case, t, d, library = fixture(key)
+                self.assertEqual(verify_template(case, t, d, library.get), ports)
+                deck, req = fixtures(case, ports, b"* demo")
+                second, other = fixtures(case, ports, b"* demo", reference="reference_fine")
+                self.assertEqual(req, other)
+                self.assertNotEqual(deck, second)
+                self.assertEqual(b"maxord=1" in deck, key == "boost")
+                self.assertEqual(b"method=trap" in deck, key == "filtered")
+                self.assertEqual(b"input_domain=1e-12" in deck, key == "filtered")
+                self.assertNotIn(".control", req["netlist"])
+                self.assertEqual("Vio vio " in req["netlist"], key == "efuse")
+                self.assertEqual("fb" in req["voltages"], key not in ("efuse", "fixed"))
+        with self.assertRaises(ValueError):
+            replace(CASES["fixed"], order="6104275198311")
+        for key, pin, net in [("fixed", "10", "FB"), ("adjustable", "11", None),
+                              ("filtered", "6", "VIN"), ("efuse", "6", "VIO"), ("boost", "5", "VIN")]:
+            case, t, d, library = fixture(key)
+            t["parts"][0]["pins"][pin] = net
+            with self.assertRaises(ValueError):
+                verify_template(case, t, d, library.get)
+        case, t, d, library = fixture("filtered")
+        pid = next(p["part_id"] for p in t["parts"] if p["ref"] == "R5")
+        library[pid]["nominal"]["value_si"] = 10
+        with self.assertRaisesRegex(ValueError, "passive"):
+            verify_template(case, t, d, library.get)
+
+    def test_corrections_are_pinned_before_and_after(self):
+        raw = b"* synthetic"
+        self.assertEqual(normalize_vendor(CASES["efuse"], raw), (raw, []))
+        for key in ("boost", "filtered"):
+            with self.assertRaisesRegex(ValueError, "unknown vendor revision"):
+                normalize_vendor(CASES[key], raw)
+            with self.assertRaisesRegex(ValueError, "compatibility result"):
+                normalize_vendor(replace(CASES[key], model_sha256=sha256(raw).hexdigest()), raw)
+
+    def test_feedforward_requires_the_checked_part(self):
+        part = dict(part_id="C1671", mpn="CL10C470JB8NNNC", revision="r1", pin_pads={"1": ["1"], "2": ["2"]})
+        spec = dict(element="C", basis="nominal", symbol_pins=["1", "2"], unit="F", value_si=47e-12,
+                    part_id=part["part_id"])
+        catalog = {part["part_id"]: dict(part=part, nominal=spec)}
+        self.assertEqual(feedforward_part(catalog.get)["pins"], {"1": "VOUT", "2": "FB"})
+        spec["value_si"] *= .1
+        with self.assertRaisesRegex(ValueError, "feedforward capacitor"):
+            feedforward_part(catalog.get)
+        deck, req = fixtures(CASES["filtered"], "ports", b"* demo")
+        changed, extra = fixtures(CASES["feedforward"], "ports", b"* demo")
+        self.assertEqual(changed.replace(b"C5 out fb 47p\n", b""), deck)
+        self.assertEqual(extra["netlist"].replace("C5 out fb 47p\n", ""), req["netlist"])
+        self.assertIn("C5 out fb 47p", extra["netlist"])
+        self.assertIn(b"C5 out fb 47p", changed)
+
     def test_bias_pad_and_control_connections(self):
         for key, pin, wrong in (("bias", "1", None), ("bias", "2", None), ("bias", "8", "GND"),
                                 ("bias", "9", None), ("bias", "4", "VIN"), ("always", "3", "VIN"),
@@ -152,6 +212,89 @@ class Fixtures(unittest.TestCase):
 
 
 class Waveforms(unittest.TestCase):
+    def test_switch_edges_are_preserved_on_both_sides(self):
+        for key, count in (("boost", 27531), ("adjustable", 59117), ("fixed", 59117)):
+            self.assertEqual(CASES[key].count, count)
+        case = replace(CASES["fixed"], stop_us=1)
+        self.assertEqual(case.times_ns[:6], (0, 1, 20, 23, 24, 40))
+        grid = metrics.OutputGrid(case)
+        list(grid.capture([(0., 0., 0.), (1e-6, 0., 1.)]))
+        self.assertAlmostEqual(grid.values[3], .023)
+        changed = grid.values.copy()
+        changed[3] += 1.
+        self.assertAlmostEqual(grid.difference(changed)["at_s"], 23e-9)
+        # The next regular point is within the output step. Its missing
+        # predecessor must still invalidate a native record.
+        with self.assertRaisesRegex(ValueError, "time grid"):
+            metrics.analyze(case, [(0.,)*6, (20e-9, .00074, 0., 0., 0., 0.)], uniform=True)
+
+    def test_inductor_energy_and_switch_gates(self):
+        for key in ("boost", "adjustable", "fixed"):
+            case = CASES[key]
+            out = case.vout
+            def window(*, toggle=True, current=1., scale=1., sw2=None):
+                w = metrics.Window(case, 0, 10, 1.)
+                for i in range(21):
+                    sw = 0. if toggle and i % 2 else max(case.vin, out)
+                    ports = [sw, out if sw2 is None else sw2]
+                    amps = .1
+                    if key == "boost":
+                        ports = [out / 10 * scale, sw, case.vin]
+                        amps = out * .02 / case.vin
+                    elif key == "adjustable":
+                        ports.append(out * 160/1057 * scale)
+                    row = (i * .5e-6, case.vin, out, *ports, amps * current)
+                    if i:
+                        w.add(previous, row)
+                    previous = row
+                return w.result()["criteria"]
+            self.assertTrue(all(window().values()))
+            self.assertFalse(window(toggle=False)["switching"])
+            self.assertFalse(window(current=-1.)["load"])
+            if key != "fixed":
+                self.assertFalse(window(scale=.9)["feedback"])
+            if key != "boost":
+                self.assertFalse(window(sw2=0.)["output_switch"])
+
+    def test_efuse_requires_limiting_recovery_and_correct_pull_up(self):
+        case = CASES["efuse"]
+        rows = []
+        for t, vin, out, en, current in signal(case):
+            limit = 1750e-6 <= t < 1975e-6
+            vio = 3.3 * min(1., t/100e-6)
+            rows.append((t, vin, 3.1 if limit else out, en, vio, vio, .55 if limit else .15,
+                         -1.86 if limit else current))
+        good = metrics.analyze(case, rows, uniform=True)
+        self.assertEqual(good["status"], "PASS")
+        self.assertTrue(good["windows"]["overload"]["criteria"]["load_line"])
+        no_limit = [(*r[:-1], -3.) if 1800e-6 < r[0] < 1950e-6 else r for r in rows]
+        self.assertFalse(metrics.analyze(case, no_limit)["windows"]["overload"]["criteria"]["current_limit"])
+        no_recovery = [(*r[:2], 3., *r[3:]) if 2100e-6 < r[0] < 2190e-6 else r for r in rows]
+        failed = metrics.analyze(case, no_recovery)
+        self.assertEqual(failed["status"], "FAIL")
+        grid = dict(samples=case.count, max_abs_v=2., rms_v=.1)
+        comparison = metrics.compare(case, failed, good, grid)
+        self.assertEqual(comparison["vout_grid"], grid)
+        self.assertFalse(comparison["criteria"]["individual_limits"])
+        self.assertFalse(comparison["criteria"]["mean_v"])
+        rows[3] = (*rows[3][:4], 3., *rows[3][5:])
+        with self.assertRaisesRegex(ValueError, "pull-up"):
+            metrics.analyze(case, rows)
+
+    def test_output_switch_pulse_must_be_brief_and_high_side_driven(self):
+        case = CASES["adjustable"]
+        def pulse(high, duration):
+            w = metrics.Window(case, 0, 50, 1.)
+            for t, end, first, second in [(0., duration, high, 0.), (duration, 50., 3.7, 3.32)]:
+                state = (3.7, 3.3, first, second, 3.3 * 160 / 1057, .1)
+                w.add((t*1e-6, *state), (end*1e-6, *state))
+            return w.result()
+        accepted = pulse(3.7, .025)
+        self.assertTrue(accepted["criteria"]["output_switch"])
+        self.assertEqual(accepted["max_sw2_drop_v"], 3.3)
+        self.assertFalse(pulse(0., .025)["criteria"]["output_switch"])
+        self.assertFalse(pulse(3.7, 1.)["criteria"]["output_switch"])
+
     def test_always_on_and_bias_supply(self):
         case = CASES["always"]
         result = metrics.analyze(case, signal(case), uniform=True)
@@ -257,6 +400,27 @@ class Waveforms(unittest.TestCase):
 
 
 class Evidence(unittest.TestCase):
+    def test_study_never_promotes_an_original_template(self):
+        template = dict(id="app", main_mpn=CASES["filtered"].mpn, main_part_id="C1", revision=1,
+                        category="test", banks=[1], divider=None, selection_required=[], jumper_refs=[],
+                        main_model_status="missing_models")
+        coverage = dict(items=[template])
+        cases = dict(filtered=dict(status="FAIL", identity=dict(compatibility_edits=["normalized"],
+                                                              effective_vendor_sha256="demo")),
+                     feedforward=dict(status="PASS"))
+        summary = batch.summarize(coverage, cases)
+        self.assertEqual(summary["full_circuit_verified"], 0)
+        self.assertEqual(summary["engineering_studies"], {"feedforward": "PASS"})
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "audit.csv"
+            batch.write_coverage(path, coverage, cases, {}, replay=True)
+            with path.open(encoding="utf-8-sig", newline="") as stream:
+                row, = list(csv.DictReader(stream))
+            self.assertEqual((row["case"], row["full_circuit"], row["feedforward_study"]),
+                             ("filtered", "FAIL", "PASS"))
+            self.assertEqual(row["compatibility_edits"], "normalized")
+            self.assertEqual(row["effective_vendor_sha256"], "demo")
+
     def test_csv_does_not_confuse_branches_candidates_and_verified_applications(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "templates.csv"

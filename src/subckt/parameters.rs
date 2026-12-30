@@ -199,7 +199,20 @@ pub(super) fn split_header(text: &str) -> (&str, Option<&str>) {
             .get(..7)
             .is_some_and(|s| s.eq_ignore_ascii_case("params:"))
         {
-            return (text[..index].trim_end(), Some(text[index + 7..].trim()));
+            let tail = text[index + 7..].trim();
+            // Some exported X statements repeat the marker before the
+            // first assignment. Never discard text inside an assignment.
+            let tail = if text.trim_start().starts_with(['X', 'x'])
+                && tail
+                    .get(..7)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("params:"))
+                && tail[7..].starts_with(char::is_whitespace)
+            {
+                tail[7..].trim_start()
+            } else {
+                tail
+            };
+            return (text[..index].trim_end(), Some(tail));
         }
         if word.contains('=') {
             let offset = if word.starts_with('=') { last } else { index };

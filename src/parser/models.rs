@@ -46,9 +46,9 @@ pub(super) fn element_at(
     };
     let passives = |value: &str, args: &[&str]| -> Parsed<f64> {
         let nominal = positive(value)?;
-        // Capacitor IC applies to .tran UIC. Without UIC, the operating
-        // point (including any .ic node constraints) sets its voltage.
-        let allowed: &[&str] = if name.starts_with(['C', 'c']) {
+        // C and L device ICs apply only with .tran UIC. Without UIC
+        // the bias solution determines capacitor voltage and coil current.
+        let allowed: &[&str] = if name.starts_with(['C', 'c', 'L', 'l']) {
             &["tc1", "tc2", "ic"]
         } else {
             &["tc1", "tc2"]
@@ -81,7 +81,7 @@ pub(super) fn element_at(
                 .iter()
                 .any(|s| s.eq_ignore_ascii_case("iknee") || s.eq_ignore_ascii_case("lratio")) =>
         {
-            let terms = parameters(tc, &["iknee", "lratio", "tc1", "tc2"])?;
+            let terms = parameters(tc, &["iknee", "lratio", "tc1", "tc2", "ic"])?;
             let (&knee, &floor) = (
                 terms.get("iknee").ok_or("missing IKNEE")?,
                 terms.get("lratio").ok_or("missing LRATIO")?,
@@ -331,7 +331,8 @@ pub(crate) fn parse_model(args: &[&str]) -> Parsed<(String, Model)> {
         "vswitch" => &["ron", "roff", "von", "voff"],
         "sw" => &["ron", "roff", "vt", "vh"],
         "d" => &[
-            "rs", "eg", "xti", "is", "n", "cjo", "vj", "m", "fc", "tt", "kf", "af",
+            "rs", "eg", "xti", "is", "n", "cjo", "vj", "m", "fc", "tt", "kf", "af", "isr", "nr",
+            "ikf",
         ],
         "npn" | "pnp" => &[
             "is", "bf", "br", "nf", "nr", "cje", "vje", "mje", "cjc", "vjc", "mjc", "fc", "tf",
@@ -355,7 +356,9 @@ pub(crate) fn parse_model(args: &[&str]) -> Parsed<(String, Model)> {
             | "tr" | "cbd" | "cj" | "kf" | "en" | "in" | "fcorner" => value >= 0.,
             "m" | "mje" | "mjc" | "mj" | "fc" => (0.0..1.0).contains(&value),
             "vto" | "vt" | "von" | "voff" | "xti" => true,
-            "rs" => value >= 0.,
+            "rs" | "isr" => value >= 0.,
+            "ikf" if value != 0. => return Err("only IKF=0 is supported for diodes".into()),
+            "ikf" => true,
             "vh" => value == 0.,
             _ => value > 0.,
         };
@@ -396,6 +399,8 @@ pub(crate) fn parse_model(args: &[&str]) -> Parsed<(String, Model)> {
             flicker,
             is: get("is", 1e-14),
             n: get("n", 1.),
+            isr: get("isr", 0.),
+            nr: get("nr", 2.),
             junction: Junction {
                 c0: get("cjo", 0.),
                 potential: get("vj", 1.),
@@ -423,6 +428,8 @@ pub(crate) fn parse_model(args: &[&str]) -> Parsed<(String, Model)> {
                     flicker,
                     is,
                     n: get("nf", 1.),
+                    isr: 0.,
+                    nr: 2.,
                     junction: junction("cje", "vje", "mje", "tf"),
                 },
                 reverse: Diode {
@@ -433,6 +440,8 @@ pub(crate) fn parse_model(args: &[&str]) -> Parsed<(String, Model)> {
                     flicker,
                     is,
                     n: get("nr", 1.),
+                    isr: 0.,
+                    nr: 2.,
                     junction: junction("cjc", "vjc", "mjc", "tr"),
                 },
                 bf: get("bf", 100.),
@@ -462,6 +471,8 @@ pub(crate) fn parse_model(args: &[&str]) -> Parsed<(String, Model)> {
                         // Explicit JS enables the MOS1 default lumped fallback.
                         is: get("is", if params.contains_key("js") { 1e-14 } else { 0. }),
                         n: 1.,
+                        isr: 0.,
+                        nr: 2.,
                         flicker: Flicker { kf: 0., af: 1. },
                         junction: Junction {
                             c0: get("cbd", 0.),

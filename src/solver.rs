@@ -46,6 +46,7 @@ pub(crate) struct Solver<'a> {
 // distinct capacitance so TR-BDF2 can recover its previous displacement current.
 struct Capacitor<'a> {
     linear_drive: Option<(&'a Source, f64)>,
+    parallel: Option<(usize, f64)>,
     p: usize,
     n: usize,
     farads: f64,
@@ -54,6 +55,27 @@ struct Capacitor<'a> {
 }
 
 impl Capacitor<'_> {
+    // Parallel linear capacitors see the same voltage history, up to
+    // polarity. Use the largest branch as the reference to keep |ratio| <= 1.
+    fn link_parallel(caps: &mut [Self]) {
+        let terminals = |c: &Self| (c.p.min(c.n), c.p.max(c.n));
+        let mut largest = std::collections::HashMap::new();
+        for c in caps.iter() {
+            let entry = (c.branch, c.p, c.farads);
+            let best = largest.entry(terminals(c)).or_insert(entry);
+            if c.farads > best.2 {
+                *best = entry;
+            }
+        }
+        for c in caps {
+            let (k, positive, farads) = largest[&terminals(c)];
+            let ratio = c.farads / farads;
+            if k != c.branch && ratio > 0. {
+                c.parallel = Some((k, if c.p == positive { ratio } else { -ratio }));
+            }
+        }
+    }
+
     fn voltage(&self, x: &[C]) -> C {
         x[self.p] - x[self.n]
     }
@@ -77,6 +99,17 @@ impl Capacitor<'_> {
             };
             a.add(k, k, 1.);
             a.rhs(k, current);
+            return;
+        }
+        // For tiny Gear steps, parallel C/h rows can become numerically
+        // identical after scaling. Keep one charge equation and express
+        // the others as signed current ratios. All branch probes and KCL
+        // stamps are retained. No step or pivot tolerance is changed.
+        if let (Mode::Time(_, History::Gear { .. }), Some((reference, ratio))) =
+            (mode, self.parallel)
+        {
+            a.add(k, k, 1.);
+            a.add(k, reference, -ratio);
             return;
         }
         a.add(k, self.p, -rate);
@@ -204,8 +237,33 @@ impl Diode {
     fn current_and_slope(self, voltage: f64) -> Result<(f64, f64), String> {
         let thermal = self.n * self.vt;
         let normalized = voltage / thermal;
-        let current = self.is * normalized.exp_m1();
-        let slope = self.is * normalized.exp() / thermal;
+        let mut current = self.is * normalized.exp_m1();
+        let mut slope = self.is * normalized.exp() / thermal;
+        if self.isr > 0. {
+            // Match the SPICE reverse continuation for extended diodes:
+            // freeze recombination at -3 n Vt and continue diffusion
+            // with a cubic tail having the same value and first derivative.
+            let boundary = -3. * thermal;
+            let vr = voltage.max(boundary);
+            let vj = self.junction.potential;
+            let m = self.junction.grading;
+            let x = 1. - vr / vj;
+            let square = x * x + 0.005;
+            let factor = square.powf(m * 0.5);
+            let scale = self.nr * self.vt;
+            let rec = self.isr * (vr / scale).exp_m1() * factor;
+            if voltage < boundary {
+                let tail = (boundary / (std::f64::consts::E * voltage)).powi(3);
+                current = self.is * (tail - 1.);
+                slope = -3. * self.is * tail / voltage;
+            } else {
+                // Differentiate both the exponential and the voltage-
+                // dependent generation factor, including d(1 - V/VJ)/dV.
+                slope +=
+                    self.isr * (vr / scale).exp() * factor / scale - rec * m * x / (vj * square);
+            }
+            current += rec;
+        }
         if !current.is_finite() || !slope.is_finite() {
             return Err("diode exponential overflow; check the drive and model".into());
         }
@@ -270,6 +328,7 @@ impl<'a> Solver<'a> {
                     if let Kind::C(farads) = e.kind {
                         capacitors.push(Capacitor {
                             linear_drive: drives.get(&(e.p, e.n)).copied(),
+                            parallel: None,
                             p: e.p,
                             n: e.n,
                             farads,
@@ -301,6 +360,7 @@ impl<'a> Solver<'a> {
                     if farads > 0. && p != gate {
                         capacitors.push(Capacitor {
                             linear_drive: drives.get(&(p, gate)).copied(),
+                            parallel: None,
                             p,
                             n: gate,
                             farads,
@@ -312,6 +372,7 @@ impl<'a> Solver<'a> {
                 }
             }
         }
+        Capacitor::link_parallel(&mut capacitors);
         Ok(Self {
             circuit,
             matrix: MatrixInfo::resolve(labels.len(), backend)?,
@@ -653,6 +714,9 @@ impl<'a> Solver<'a> {
                 .iter()
                 .map(|e| e.damping(&x, &next))
                 .fold(1., f64::min);
+            if matches!(mode, Mode::Bias | Mode::Dc(..)) {
+                damping = damping.min(self.table_damping(&x, &next));
+            }
             // A damped seed may not yet turn on an unrelated floating
             // channel. Only retry the shunt while the initial guess is
             // limited. Never accept a shunted solution as convergence.

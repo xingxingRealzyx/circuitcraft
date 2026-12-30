@@ -24,6 +24,10 @@ from power_cases import CASES, MissingModel, bind, fixtures
 import power_metrics as metrics
 
 
+def study(key):
+    return key in CASES and CASES[key].feedforward
+
+
 def run_index(root, binaries, *, reuse):
     """Read only the declared coverage and provenance, never old measurements."""
     names = [name for name in ("report.json", "report-initial.json")
@@ -42,7 +46,7 @@ def run_index(root, binaries, *, reuse):
             "run report solver mismatch")
     summary = report["summary"]
     outcomes = Counter(c["status"] for c in report["cases"].values())
-    passed = {k for k, c in report["cases"].items() if c["status"] == "PASS"}
+    passed = {k for k, c in report["cases"].items() if c["status"] == "PASS" and not study(k)}
     require(outcomes == summary["outcomes"] and len(passed) == summary["full_circuit_verified"]
             and isinstance(summary["verified_applications"], dict)
             and set(summary["verified_applications"].values()) == passed,
@@ -89,7 +93,8 @@ def write_coverage(path, coverage, cases, verified, *, replay):
             return "'" + value
         return value
 
-    selected = {CASES[key].mpn: key for key in cases if key in CASES}
+    selected = {CASES[key].mpn: key for key in cases if key in CASES and not study(key)}
+    preparation = any(CASES[k].batch == "ti-p1c" for k in cases if k in CASES)
     rows = []
     for item in coverage["items"]:
         uid = item["id"]
@@ -105,12 +110,19 @@ def write_coverage(path, coverage, cases, verified, *, replay):
                      "PASS" if item["banks"] or item["divider"] else "SKIPPED", len(item["banks"]),
                      int(item["divider"] is not None), " ".join(item["selection_required"]),
                      " ".join(item["jumper_refs"]), item["main_model_status"], key, status, source])
+        if preparation:
+            identity = result.get("identity", {})
+            rows[-1].extend([" ".join(identity.get("compatibility_edits", [])),
+                             identity.get("effective_vendor_sha256", identity.get("vendor_sha256", ""))])
+            rows[-1].append(cases.get("feedforward", {}).get("status", "")
+                            if item["main_mpn"] == CASES["filtered"].mpn else "")
     with path.open("x", newline="", encoding="utf-8-sig") as stream:
         path.chmod(0o600)
         writer = csv.writer(stream)
         writer.writerow(["application", "revision", "part_id", "mpn", "category", "isolated_passives",
                          "capacitor_banks", "dividers", "selection_required", "jumpers", "released_main_model",
-                         "case", "full_circuit", "source"])
+                         "case", "full_circuit", "source"]
+                        + (["compatibility_edits", "effective_vendor_sha256", "feedforward_study"] if preparation else []))
         writer.writerows([cell(x) for x in row] for row in rows)
 
 
@@ -188,6 +200,12 @@ def solve_case(args, key, app, pin, app_hash, binaries, evidence=None):
     decks = {"reference": deck}
     identity.update(pin=pin, applications_sha256=app_hash, reference_deck_sha256=prior.sha(deck),
                     circuitcraft_sha256=binaries["bin"], reference="ngspice-47")
+    if case.topology == "boost":
+        identity.update(reference_max_order=1)
+    if case.reference_method != "gear":
+        identity.update(reference_method=case.reference_method)
+    if case.chip == "TPS63000":
+        identity.update(reference_clamp_input_domain=1e-12)
     if "reference_fine" in case.references:
         decks["reference_fine"], same = fixtures(case, ports, vendor, reference="reference_fine")
         require(same == request, "reference refinement changed native stimulus")
@@ -274,7 +292,7 @@ def summarize(coverage, cases):
     templates = {row["id"]: row for row in coverage["items"]}
     verified = {}
     for key, report in cases.items():
-        if report["status"] != "PASS":
+        if report["status"] != "PASS" or study(key):
             continue
         record = report["identity"]
         uid = record["application"]
@@ -290,9 +308,13 @@ def summarize(coverage, cases):
                     and record["applications_sha256"] == coverage["applications_sha256"],
                     "wrong candidate application")
         verified[uid] = key
-    return dict(power_templates=len(templates), full_circuit_verified=len(verified),
-                full_circuit_pending=len(templates) - len(verified),
-                verified_applications=verified, outcomes=dict(Counter(r["status"] for r in cases.values())))
+    summary = dict(power_templates=len(templates), full_circuit_verified=len(verified),
+                   full_circuit_pending=len(templates) - len(verified),
+                   verified_applications=verified, outcomes=dict(Counter(r["status"] for r in cases.values())))
+    studies = {k: v["status"] for k, v in cases.items() if study(k)}
+    if studies:
+        summary["engineering_studies"] = studies
+    return summary
 
 
 def audit(args):

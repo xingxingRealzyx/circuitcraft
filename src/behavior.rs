@@ -17,6 +17,7 @@ enum Op {
     Sub,
     Mul,
     Div,
+    Pow,
     Min,
     Max,
     Lt,
@@ -93,9 +94,23 @@ fn points(raw: &str) -> Res<Vec<(f64, f64)>> {
             .ok_or("missing ')' after TABLE")?;
     }
     let mut points: Vec<(f64, f64)> = Vec::new();
+    // A single parenthesis group may contain a flat comma-separated
+    // x,y,x,y,... list. Otherwise require a complete group for every pair.
+    let flat = args.len() > 5
+        && args.starts_with(&["("])
+        && args.ends_with(&[")"])
+        && !args[1..args.len() - 1]
+            .iter()
+            .any(|v| matches!(*v, "(" | ")"));
+    if flat {
+        args = &args[1..args.len() - 1];
+    }
     loop {
-        let ["(", x, ",", y, ")", rest @ ..] = args else {
-            return Err("expected TABLE (x,y) pairs".into());
+        let (x, y, rest) = match (flat, args) {
+            (false, ["(", x, ",", y, ")", rest @ ..] | ["(", x, y, ")", rest @ ..]) => (x, y, rest),
+            (true, [x, ",", y]) => (x, y, &[][..]),
+            (true, [x, ",", y, ",", rest @ ..]) if !rest.is_empty() => (x, y, rest),
+            _ => return Err("expected TABLE (x,y) pairs".into()),
         };
         let (x, y) = (number(x)?, number(y)?);
         if let Some(&(a, b)) = points.last() {
@@ -108,7 +123,11 @@ fn points(raw: &str) -> Res<Vec<(f64, f64)>> {
         if rest.is_empty() {
             return Ok(points);
         }
-        args = rest.strip_prefix(&[","]).unwrap_or(rest);
+        args = if flat {
+            rest
+        } else {
+            rest.strip_prefix(&[","]).unwrap_or(rest)
+        };
     }
 }
 
@@ -261,7 +280,14 @@ impl<'a, F: FnMut(&str) -> Res<usize>> Parser<'a, F> {
                 break;
             }
             self.word(len);
-            let rhs = self.expr(prec + 1, depth + 1)?;
+            // Match static parameter expressions: -x**2 is -(x**2), and
+            // exponentiation associates to the right, including x**-2.
+            let rhs_prec = if matches!(op, Op::Pow) {
+                prec
+            } else {
+                prec + 1
+            };
+            let rhs = self.expr(rhs_prec, depth + 1)?;
             lhs = self.push(Term::Binary(op, lhs, rhs))?;
         }
         Ok(lhs)
@@ -282,6 +308,7 @@ fn operator(s: &str) -> Option<(Op, u8, usize)> {
         [b'<', ..] => (Lt, 5, 1),
         [b'+', ..] => (Add, 6, 1),
         [b'-', ..] => (Sub, 6, 1),
+        [b'*', b'*', ..] => (Pow, 8, 2),
         [b'*', ..] => (Mul, 7, 1),
         [b'/', ..] => (Div, 7, 1),
         _ => return None,
@@ -296,6 +323,11 @@ fn apply(op: Op, a: f64, b: f64) -> Res<f64> {
         Mul => a * b,
         Div if b == 0. => return Err("division by zero in VALUE expression".into()),
         Div => a / b,
+        Pow if a == 0. && b < 0. => return Err("zero to negative power in VALUE expression".into()),
+        Pow if a < 0. && b.fract() != 0. => {
+            return Err("fractional power of negative base in VALUE expression".into());
+        }
+        Pow => a.powf(b),
         Min => a.min(b),
         Max => a.max(b),
         Ge => f64::from(a >= b),
@@ -322,6 +354,37 @@ fn limit(v: &[f64], x: Id, a: Id, b: Id) -> Id {
 }
 
 impl Expr {
+    /// Only a direct V(p,n) or V(p)-V(n) probe (V(p) with grounded n)
+    /// defines an I-V table in the branch's own reference direction.
+    pub(crate) fn voltage_table(&self, p: usize, n: usize) -> Option<&[(f64, f64)]> {
+        if self.table.len() < 2 {
+            return None;
+        }
+        match self.terms.as_slice() {
+            [Term::Voltage(a)] if *a == p && n == 0 => Some(&self.table),
+            [
+                Term::Voltage(a),
+                Term::Voltage(b),
+                Term::Binary(Op::Sub, 0, 1),
+            ] if (*a, *b) == (p, n) => Some(&self.table),
+            _ => None,
+        }
+    }
+
+    // At a domain boundary, distinguish fixed parameters from a probe
+    // whose value happens to be integral at this Newton iteration.
+    fn has_probe(&self, id: Id) -> bool {
+        match self.terms[id] {
+            Term::Literal(_) | Term::Voltage(0) => false,
+            Term::Voltage(_) => true,
+            Term::Neg(a) | Term::Abs(a) => self.has_probe(a),
+            Term::Binary(_, a, b) => self.has_probe(a) || self.has_probe(b),
+            Term::If(a, b, c) | Term::Limit(a, b, c) => {
+                self.has_probe(a) || self.has_probe(b) || self.has_probe(c)
+            }
+        }
+    }
+
     // Locate simple comparator boundaries without evaluating inactive IF
     // arms. Nested logic and nonlinear tests retain the adaptive LTE check.
     pub(crate) fn crossing(&self, x: &[Complex64], y: &[Complex64]) -> Option<f64> {
@@ -418,6 +481,30 @@ impl Expr {
                         adj[a] = d / v[b];
                         adj[b] = -adj[a] * v[i];
                     }
+                    Pow => {
+                        let (base, exponent) = (v[a], v[b]);
+                        if base > 0. && self.has_probe(b) {
+                            adj[b] = d * (v[i] * base.ln());
+                        } else if base < 0. && self.has_probe(b) {
+                            return Err("negative VALUE base requires a fixed exponent".into());
+                        }
+                        // Never form 0 * 0**-1 or log(0). At zero the
+                        // constant and linear cases have slopes 0 and 1.
+                        adj[a] = if exponent == 0. || !self.has_probe(a) {
+                            0.
+                        } else if base == 0. {
+                            if exponent < 1. {
+                                return Err("singular VALUE power derivative at zero".into());
+                            }
+                            if exponent == 1. { d } else { 0. }
+                        } else if v[i].abs() < f64::MIN_POSITIVE {
+                            // A tiny x**2 can round to zero while its slope
+                            // 2*x still contributes to the Newton matrix.
+                            d * (exponent * base.powf(exponent - 1.))
+                        } else {
+                            d * (exponent * (v[i] / base))
+                        };
+                    }
                     Min => adj[if v[a] <= v[b] { a } else { b }] = d,
                     Max => adj[if v[a] >= v[b] { a } else { b }] = d,
                     Lt | Le | Gt | Ge | Eq | Ne | And | Or | Xor => {}
@@ -480,6 +567,14 @@ mod tests {
                     "bias {bias:?}, node {k}, derivative {ad} vs {fd}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn power_preserves_representable_slope_even_when_value_underflows() {
+        let square = expression("{V(x)**2}").unwrap();
+        for x in [1e-200, -1e-200] {
+            assert_eq!(square.eval(&point(x, 0.)).unwrap(), (0., vec![(1, 2. * x)]));
         }
     }
 

@@ -83,6 +83,8 @@ mod tests {
             flicker: crate::circuit::Flicker { kf: 0., af: 1. },
             is: 1e-13,
             n: 1.2,
+            isr: 0.,
+            nr: 2.,
             junction: Junction {
                 c0: 3e-12,
                 potential: 0.75,

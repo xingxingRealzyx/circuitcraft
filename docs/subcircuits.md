@@ -39,6 +39,7 @@ cargo test --locked --test vendor_params --test subckt
 ```
 
 - 在顶层或定义内部用 `.param R=1k C=100n` 声明常量。在 `.subckt` 或实例的名称和端口列表之后填写 `PARAMS: R=1k C=100n`，也可省略 `PARAMS:`。可用空格或逗号分隔多个赋值，行首 `+` 接续上一条有效语句。分号到当前物理行末为注释。X 实例的空 `PARAMS:` 沿用子电路默认值。
+- 导入网表时，X 实例允许在首个赋值前重复一次标记。例如 `X1 in out stage PARAMS: PARAMS: gain=4` 与单个标记的写法等效。第二个标记后须留空格并给出赋值。在 `.subckt` 声明中重复标记、在赋值中途插入标记或连续写三个标记都会报错。常规参数作用域和重复赋值检查仍然生效。
 - 形参必须有默认值。实例右侧表达式在调用方求值，传入后再计算该实例的默认值和局部常量。只允许覆盖定义头中声明的形参。局部参数在本定义内优先于全局参数，嵌套调用需要显式传递。可前向引用，重复声明、循环依赖、未知变量或覆盖私有常量均报错。所有定义的默认值都要有效。
 - 直接赋值可以写 `r=1/(2*pi*fc*c)`。在器件、模型、波形或分析指令的数值位置，使用完整字段 `{r}`、`{2*r}` 或 `{max(r,1k)}`。不能改写元件名、端口、网络、模型名或指令名。单个表达式的后缀应写在其中的数字上，如 `{r*1k}`。支持 `PWL`、`SIN` 和 `PULSE` 的数值参数。
 - 支持圆括号、花括号、正负号、四则运算、右结合幂运算 `**` 和 `^`。比较运算 `< <= > >= == !=` 返回 0 或 1。内置常数 `pi`，函数包括 `abs sqrt exp ln log log10 sin cos tan floor ceil pow min max limit if`。三角函数使用弧度，`log` 和 `ln` 均为自然对数。`limit(x,a,b)` 按上下界裁剪。`if(test,a,b)` 对非零条件选 a，两个分支都必须是有效常量。此处只对常量求值。运行时电压可放在 E 或 G 行为源的 `VALUE` 或 `TABLE` 表达式中。
@@ -78,6 +79,8 @@ python3 -B tools/check_tps62162_passives.py --library /path/to/TPS62162_TRANS.li
 ## Static parameters and vendor checks
 
 Declare constants with `.param` and public defaults after `.subckt` pins. Supply overrides after the subcircuit name on an X line. The `PARAMS:` marker is optional. Overrides evaluate in the caller. A callee sees its own parameters and globals. References to caller locals require an explicit assignment. Use braces for complete numeric fields and a leading `+` for continuation. Unknown or recursive names, invalid numeric results and malformed expressions stop expansion.
+
+An X instance also accepts `PARAMS: PARAMS: gain=4` at the start of its overrides. The second marker needs whitespace and an assignment. Repeated markers inside a declaration or between assignments are invalid.
 
 E and G sources accept `VALUE {expression}`, piecewise-linear `TABLE` data and quadratic `POLY(2)` expressions. Voltage probes are bound by instance, while inner constants such as `{threshold}` are resolved before solving. F and H sources refer to local independent voltage sources. T lines and transient `.ic` node voltages follow the same pin mapping. In behavioral expressions, `^` denotes logical XOR. Static parameter expressions use it for powers.
 

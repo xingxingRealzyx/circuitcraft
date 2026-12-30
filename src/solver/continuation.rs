@@ -1,6 +1,6 @@
 //! Bias continuation and residual line search. A continuation stage is
 //! only a seed. No scaled source or artificial shunt survives acceptance.
-use super::{C, Matrix, Mode, Solver};
+use super::{C, Kind, Matrix, Mode, Solver};
 
 #[derive(Clone, Copy)]
 pub(super) struct BiasAssist {
@@ -15,6 +15,45 @@ impl BiasAssist {
 }
 
 impl Solver<'_> {
+    // A saturated G TABLE clamp has zero slope. Its Newton step can
+    // jump over the whole conducting region to the opposite plateau.
+    // Bisect the skipped intervals by index, sampling inside a segment
+    // so the next linearization sees its slope even at a narrow knee.
+    pub(super) fn table_damping(&self, x: &[C], next: &[C]) -> f64 {
+        let mut bound = 1.0_f64;
+        for e in &self.behaviors {
+            let Kind::Behavior {
+                voltage: false,
+                expr,
+            } = &e.kind
+            else {
+                continue;
+            };
+            let Some(points) = expr.voltage_table(e.p, e.n) else {
+                continue;
+            };
+            // Match the one-sided derivative convention in transfer().
+            let region = |v| {
+                if v <= points[0].0 {
+                    0
+                } else {
+                    points.partition_point(|&(t, _)| t <= v)
+                }
+            };
+            let (a, b) = (e.voltage(x).re, e.voltage(next).re);
+            let (i, j) = (region(a), region(b));
+            if i.abs_diff(j) > 1 {
+                let k = i.midpoint(j);
+                let target = points[k - 1].0.midpoint(points[k].0);
+                let alpha = (target - a) / (b - a);
+                if alpha > 0. {
+                    bound = bound.min(alpha);
+                }
+            }
+        }
+        bound
+    }
+
     pub(super) fn continue_bias(&self, mode: Mode<'_>, seed: &[C]) -> Result<Vec<C>, String> {
         debug_assert!(matches!(mode, Mode::Bias | Mode::Dc(..)));
         // Keep all real sources at full strength when a plain gmin
