@@ -31,6 +31,7 @@ pub(crate) struct Solver<'a> {
     // First public branch unknown per element. Used for devices with a
     // branch equation in stamping, terminal currents and noise injections.
     branches: Vec<usize>,
+    series_anodes: Vec<usize>,
     has_sine: bool,
     lines: Vec<lines::Line>,
     cores: Vec<(crate::circuit::Core, usize)>,
@@ -232,7 +233,11 @@ impl<'a> Solver<'a> {
             }
         }
         let mut branches = Vec::with_capacity(circuit.elements.len());
+        let mut series_anodes: Vec<_> = (0..circuit.nodes.len()).collect();
         for e in &circuit.elements {
+            if e.name.starts_with("@Rs:") {
+                series_anodes[e.n] = e.p;
+            }
             branches.push(labels.len());
             match &e.kind {
                 Kind::T { p2, n2, z, delay } => {
@@ -252,7 +257,7 @@ impl<'a> Solver<'a> {
                         labels.push(format!("I({})", e.name))
                     }
                 }
-                Kind::H { .. }
+                Kind::CurrentControlled { voltage: true, .. }
                 | Kind::Initial(_)
                 | Kind::E { .. }
                 | Kind::V(_)
@@ -314,6 +319,7 @@ impl<'a> Solver<'a> {
             reuse: Default::default(),
             labels,
             branches,
+            series_anodes,
             has_sine: circuit
                 .elements
                 .iter()
@@ -385,6 +391,12 @@ impl<'a> Solver<'a> {
         for line in &self.lines {
             line.stamp(a, mode)?;
         }
+        // In DC the only currents at the private junction are the diode
+        // and its series resistor. Sum that KCL row into the external one
+        // analytically: adding a tiny junction slope to 1/RS and cancelling
+        // 1/RS during elimination can destroy the sole DC path of a capacitor.
+        let combine_series =
+            matches!(mode, Mode::Bias | Mode::Dc(..)) && !seed_conductance && assist.gmin == 0.;
         for (e, &branch) in self.circuit.elements.iter().zip(&self.branches) {
             let (p, n) = (e.p, e.n);
             let (g, offset) = match &e.kind {
@@ -417,7 +429,22 @@ impl<'a> Solver<'a> {
                     }
                     continue;
                 }
+                Kind::R(r) if combine_series && e.name.starts_with("@Rs:") => {
+                    a.add(n, n, 1. / r);
+                    a.add(n, p, -1. / r);
+                    continue;
+                }
                 Kind::R(r) => (1.0 / r, C::ZERO),
+                Kind::CurrentControlled {
+                    voltage: false,
+                    index,
+                    gain,
+                    ..
+                } => {
+                    a.add(p, self.branches[*index], *gain);
+                    a.add(n, self.branches[*index], -*gain);
+                    continue;
+                }
                 Kind::G { plus, minus, gain } => {
                     a.add(p, *plus, *gain);
                     a.add(p, *minus, -*gain);
@@ -433,6 +460,9 @@ impl<'a> Solver<'a> {
                         .map_err(|s| format!("line {} ({}): {s}", e.line, e.name))?;
                     let ac = matches!(mode, Mode::Ac(..));
                     main.stamp(a, guess, ac);
+                    if combine_series && self.series_anodes[p] != p {
+                        main.stamp_at_anode(a, guess, self.series_anodes[p]);
+                    }
                     if let Some(flow) = extra {
                         flow.stamp(a, guess, ac);
                     }
@@ -489,7 +519,12 @@ impl<'a> Solver<'a> {
                                 continue;
                             }
                         }
-                        Kind::H { index, gain, .. } => {
+                        Kind::CurrentControlled {
+                            voltage: true,
+                            index,
+                            gain,
+                            ..
+                        } => {
                             a.add(k, self.branches[*index], -*gain);
                             (C::ONE, C::ZERO, C::ZERO)
                         }
@@ -755,6 +790,12 @@ impl<'a> Solver<'a> {
                         _ => C::from(expr.eval(x)?.0),
                     },
                     Kind::I(s) => mode.source(&e.name, s),
+                    Kind::CurrentControlled {
+                        voltage: false,
+                        index,
+                        gain,
+                        ..
+                    } => x[self.branches[*index]] * *gain,
                     Kind::G { plus, minus, gain } => (x[*plus] - x[*minus]) * *gain,
                     Kind::R(r) => e.voltage(x) / *r,
                     Kind::S { .. } | Kind::D(_) | Kind::M { .. } | Kind::Q { .. } => {

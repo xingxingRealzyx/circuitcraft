@@ -72,10 +72,12 @@ target/release/circuitcraft trace examples/power/trace.json > target/probes.json
 | `I1 x 0 PULSE(0 1m 0 1n 1n 1u 2u)` | 低值、高值、延迟、上升、下降、高电平保持时间和周期。也接受无括号七字段形式。上升、下降、保持时间必须为正 |
 | `S1 a b cp cn sw` | 由 V(cp,cn) 控制。`.model sw SW(RON=1 ROFF=1meg VT=2)` 高于阈值时导通，仅支持 VH=0 |
 | `.model sw VSWITCH(RON=20m ROFF=1meg VON=1 VOFF=0)` | 两阈值间对电阻的对数作平滑三次插值。允许控制极性反转，VON 和 VOFF 必须不同。小信号包含控制电压偏导 |
-| `G1 a b p n 2m`、`H1 a b Vsense 100` | 跨导源和跨阻源。H 引用同一作用域的独立电压源。E/G 另可用 [VALUE 行为表达式](behavior.md) |
+| `G1 a b p n 2m` | 跨导源。E/G 另可用 [VALUE、TABLE 与 POLY(2)](behavior.md) |
+| `F1 a b Vsense 2`、`H1 a b Vsense 100` | F 的输出电流从 a 流向 b，等于 Vsense 电流的 2 倍。H 的输出电压 V(a,b) 等于 Vsense 电流乘 100 Ω。感测源须为同一作用域的独立电压源，正方向为流入该源第一端 |
 | `T1 a 0 b 0 Z0=50 TD=25n` | 无损传输线。直流为零延迟，交流施加复相位，瞬态按阻抗和延迟传播两端行波。历史只写入已接受的半步，按时间线性插值，先前历史取偏置值。报告电流流入第一端口。快速反射或多段级联需要加密时间网格，不含频散和损耗 |
 | `.ic V(out)=1` | 每行一个初始节点电压。仅限瞬态网表。初始偏置钳位，积分开始释放。冲突约束可能使偏置奇异 |
-| `.temp 85`、`R1 a b 1k TC1=100u TC2=1u` | 温度和无源件温度系数，参见[参数研究](study.md) |
+| `C1 out 0 1u IC=0` | 接受电容 IC 数值。当前不支持跳过偏置的 `UIC`，初始电压由直流偏置决定。若需钳位，用上面的节点 `.ic` |
+| `.temp 85`、`R1 a b 1k TC1=100u TC2=1u` | 无源件温度系数也可连写成 `TC=100u,1u`，参见[参数研究](study.md) |
 | `.model d D(IS=10f N=1 RS=.3 EG=1.11 XTI=3)` | 串联电阻有独立热噪声。内部节点和支路无需外接，二极管端口报告包含位移电流 |
 
 SIN 自动补入极值，PULSE 补入边沿，传输线补入首程传播的激励折点。与独立 PWL 电压源直接并联且初始偏置一致的理想电容按分段斜率计算电流，折点取左极限，零时刻仍报告直流偏置电流。

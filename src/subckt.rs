@@ -192,14 +192,14 @@ impl<'a> Scope<'a> {
                 }
                 continue;
             }
-            if line.prefix() == b'h'
+            if matches!(line.prefix(), b'h' | b'f')
                 && (w.len() != 5
                     || !w[3].starts_with(['v', 'V'])
                     || !valid(w[3])
                     || !self.names.contains(&w[3].to_ascii_lowercase()))
             {
                 return Err(
-                    line.error("H requires an independent voltage source in the same scope")
+                    line.error("F/H requires an independent voltage source in the same scope")
                 );
             }
             let (count, modeled) = line.shape();
@@ -211,7 +211,7 @@ impl<'a> Scope<'a> {
                     .render(frame, budget, str::to_owned, hierarchical)
                     .map_err(|e| line.error(e))?;
                 let mut nodes = HashMap::new();
-                crate::behavior::parse(&raw, |n| {
+                crate::behavior::parse(&raw, w[3] == "TABLE", |n| {
                     let index = nodes.len() + 1;
                     Ok(if n == "0" {
                         0
@@ -372,7 +372,7 @@ impl Output {
                 } else if i <= count {
                     self.write(&node(word))?;
                 } else {
-                    if line.prefix() == b'h' && i == 3 {
+                    if matches!(line.prefix(), b'h' | b'f') && i == 3 {
                         self.write("V:")?;
                         self.write(path)?;
                     }
@@ -410,6 +410,10 @@ pub(crate) fn expand(text: &str) -> Res<Cow<'_, str>> {
             !s.starts_with('*')
                 && (s.starts_with('+')
                     || s.contains(['{', '}'])
+                    || (s.starts_with(['E', 'e', 'G', 'g'])
+                        && s.split_whitespace().nth(3).is_some_and(|w| {
+                            w.get(..4).is_some_and(|t| t.eq_ignore_ascii_case("poly"))
+                        }))
                     || s.get(..6).is_some_and(|w| w.eq_ignore_ascii_case(".param")))
         })
     {

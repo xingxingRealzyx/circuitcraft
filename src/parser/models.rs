@@ -46,7 +46,14 @@ pub(super) fn element_at(
     };
     let passives = |value: &str, args: &[&str]| -> Parsed<f64> {
         let nominal = positive(value)?;
-        let coeff = parameters(args, &["tc1", "tc2"])?;
+        // Capacitor IC applies to .tran UIC. Without UIC, the operating
+        // point (including any .ic node constraints) sets its voltage.
+        let allowed: &[&str] = if name.starts_with(['C', 'c']) {
+            &["tc1", "tc2", "ic"]
+        } else {
+            &["tc1", "tc2"]
+        };
+        let coeff = parameters(args, allowed)?;
         let dt = temperature - crate::solver::TEMP_C;
         let value = nominal
             * (1.
@@ -119,8 +126,11 @@ pub(super) fn element_at(
                 model,
             }
         }
-        (b'h', [control, gain]) if control.starts_with(['v', 'V']) && identifier(control) => {
-            Kind::H {
+        (kind @ (b'f' | b'h'), [control, gain])
+            if control.starts_with(['v', 'V']) && identifier(control) =>
+        {
+            Kind::CurrentControlled {
+                voltage: kind == b'h',
                 control: control.to_string(),
                 index: 0,
                 gain: number(gain)?,
@@ -271,7 +281,19 @@ fn parameters(mut args: &[&str], allowed: &[&str]) -> Parsed<HashMap<String, f64
         let [key, "=", value, rest @ ..] = args else {
             return Err("expected parameter=value".into());
         };
-        let k = key.to_ascii_lowercase();
+        let mut k = key.to_ascii_lowercase();
+        let mut rest = rest;
+        if k == "tc" && allowed.contains(&"tc1") {
+            k = "tc1".into();
+            if let [",", second, tail @ ..] = rest
+                && !tail.starts_with(&["="])
+            {
+                if params.insert("tc2".into(), number(second)?).is_some() {
+                    return Err("duplicate parameter TC2".into());
+                }
+                rest = tail;
+            }
+        }
         let token = if matches!(k.as_str(), "von" | "voff" | "vt" | "vh") {
             value
                 .strip_suffix('v')

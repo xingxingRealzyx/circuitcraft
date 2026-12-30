@@ -44,7 +44,7 @@ impl Solver<'_> {
                 | Kind::Behavior { .. }
                 | Kind::Initial(_)
                 | Kind::T { .. }
-                | Kind::H { .. } => {}
+                | Kind::CurrentControlled { .. } => {}
                 Kind::R(r) => add(
                     port,
                     if e.name.starts_with("@Rs:") {

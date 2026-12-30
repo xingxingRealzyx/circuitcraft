@@ -37,7 +37,7 @@ pub(crate) fn parse_at(text: &str, override_c: Option<f64>) -> Parsed<Circuit> {
     let mut line = 1;
     for raw in lines {
         line += 1;
-        let raw = raw.trim();
+        let raw = statement(raw);
         if raw.is_empty() || raw.starts_with('*') {
             continue;
         }
@@ -115,7 +115,7 @@ pub(crate) fn parse_at(text: &str, override_c: Option<f64>) -> Parsed<Circuit> {
         let (p, n, kind) = if words[0].starts_with(['E', 'e', 'G', 'g'])
             && words
                 .get(3)
-                .is_some_and(|w| w.eq_ignore_ascii_case("value"))
+                .is_some_and(|w| w.eq_ignore_ascii_case("value") || w.eq_ignore_ascii_case("table"))
             && raw.contains('{')
         {
             let index = raw.find('{').unwrap();
@@ -125,7 +125,9 @@ pub(crate) fn parse_at(text: &str, override_c: Option<f64>) -> Parsed<Circuit> {
             }
             let p = node(words[1]).map_err(at)?;
             let n = node(words[2]).map_err(at)?;
-            let expr = crate::behavior::parse(&raw[index..], node).map_err(at)?;
+            let expr =
+                crate::behavior::parse(&raw[index..], words[3].eq_ignore_ascii_case("table"), node)
+                    .map_err(at)?;
             (
                 p,
                 n,
@@ -149,7 +151,7 @@ pub(crate) fn parse_at(text: &str, override_c: Option<f64>) -> Parsed<Circuit> {
     // @ is reserved and cannot collide with an input or a subcircuit path.
     let mut extra = Vec::new();
     for e in &mut c.elements {
-        if let Kind::H { control, index, .. } = &mut e.kind {
+        if let Kind::CurrentControlled { control, index, .. } = &mut e.kind {
             *index = *names.get(&control.to_ascii_lowercase()).ok_or_else(|| {
                 format!("line {}: unknown sensing voltage source {control}", e.line)
             })?;
@@ -199,6 +201,10 @@ pub(crate) fn parse_at(text: &str, override_c: Option<f64>) -> Parsed<Circuit> {
         c.analyses.push(a);
     }
     Ok(c)
+}
+
+pub(crate) fn statement(raw: &str) -> &str {
+    raw.split_once(';').map_or(raw, |(s, _)| s).trim()
 }
 
 pub(crate) fn identifier(s: &str) -> bool {

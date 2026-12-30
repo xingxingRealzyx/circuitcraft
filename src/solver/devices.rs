@@ -55,6 +55,12 @@ impl Flow {
             a.rhs(self.port.1, offset);
         }
     }
+    pub(super) fn stamp_at_anode(&self, a: &mut Matrix, guess: &[C], row: usize) {
+        for (d, g) in self.terms {
+            d.stamp(a, row, g);
+        }
+        a.rhs(row, self.differential(guess).re - self.value);
+    }
     pub(super) fn consistent(&self, new: &Flow, x: &[C], next: &[C]) -> bool {
         let delta: f64 = self
             .terms

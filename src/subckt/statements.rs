@@ -14,7 +14,7 @@ pub(super) fn logical_lines<'a>(
     let mut result: Vec<(usize, Cow<'a, str>)> = Vec::new();
     for (i, raw) in lines.enumerate() {
         let number = i + 2;
-        let raw = raw.trim();
+        let raw = crate::parser::statement(raw);
         if raw.is_empty() || raw.starts_with('*') {
             continue;
         }
@@ -53,11 +53,12 @@ impl<'a> Line<'a> {
             && let Some((prefix, _)) = head.split_once('{')
         {
             let mut w = tokens(prefix.trim());
-            if matches!(w.as_slice(), [_,_,_,keyword]|[_,_,_,keyword,"="] if keyword.eq_ignore_ascii_case("value"))
+            if matches!(w.as_slice(), [_,_,_,keyword]|[_,_,_,keyword,"="] if keyword.eq_ignore_ascii_case("value") || keyword.eq_ignore_ascii_case("table"))
             {
                 w.truncate(4);
-                w[3] = "VALUE";
-                let template = super::behavioral::Template::parse(&head[prefix.len()..])?;
+                let table = w[3].eq_ignore_ascii_case("table");
+                w[3] = if table { "TABLE" } else { "VALUE" };
+                let template = super::behavioral::Template::parse(&head[prefix.len()..], table)?;
                 return Ok(Self {
                     number,
                     words: w,
@@ -68,7 +69,9 @@ impl<'a> Line<'a> {
             }
         }
         let mut assignments = Parameters::default();
-        if let Some(tail) = tail {
+        if let Some(tail) = tail
+            && !(tail.is_empty() && field.starts_with(['X', 'x']))
+        {
             assignments.add(tail, number, true)?;
         }
         let mut words = Vec::new();
@@ -110,6 +113,21 @@ impl<'a> Line<'a> {
         if words.is_empty() {
             return Err("missing statement".into());
         }
+        if field.starts_with(['E', 'e', 'G', 'g'])
+            && let [_, _, _, keyword, "(", "2", ")", a, b, c, d, coeff @ ..] = words.as_slice()
+            && keyword.eq_ignore_ascii_case("poly")
+        {
+            let template = super::behavioral::Template::poly2([a, b, c, d], coeff)?;
+            words.truncate(4);
+            words[3] = "VALUE";
+            return Ok(Self {
+                number,
+                words,
+                expr: vec![],
+                assignments,
+                behavioral: Some(template),
+            });
+        }
         let line = Self {
             number,
             words,
@@ -131,7 +149,7 @@ impl<'a> Line<'a> {
             b'v' | b'i' => index >= 3,
             b'r' | b'l' | b'c' => index == 3 || (index > 4 && assigned),
             b'm' | b't' => index > 5 && assigned,
-            b'h' => index == 4,
+            b'f' | b'h' => index == 4,
             b'e' | b'g' => index == 5,
             b'.' => match self.words[0].to_ascii_lowercase().as_str() {
                 ".model" => index > 3 && assigned,

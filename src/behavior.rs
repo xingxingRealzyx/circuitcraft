@@ -1,4 +1,4 @@
-//! Memoryless E/G VALUE expressions. The arena is in postorder and each
+//! Memoryless E/G expressions. The arena is in postorder and each
 //! operand has exactly one parent. Only the selected IF arm is evaluated.
 use crate::parser::{identifier, number};
 use num_complex::Complex64;
@@ -35,13 +35,17 @@ enum Term {
     Literal(f64),
     Voltage(usize),
     Neg(Id),
+    Abs(Id),
     Binary(Op, Id, Id),
     If(Id, Id, Id),
     Limit(Id, Id, Id),
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct Expr(Vec<Term>);
+pub(crate) struct Expr {
+    terms: Vec<Term>,
+    table: Vec<(f64, f64)>,
+}
 
 struct Parser<'a, F> {
     rest: &'a str,
@@ -51,7 +55,7 @@ struct Parser<'a, F> {
 
 /// Bind each voltage probe during parsing, including probes in inactive arms.
 /// Numeric parameters must already have been expanded by the caller.
-pub(crate) fn parse(raw: &str, node: impl FnMut(&str) -> Res<usize>) -> Res<Expr> {
+pub(crate) fn parse(raw: &str, table: bool, node: impl FnMut(&str) -> Res<usize>) -> Res<Expr> {
     if raw.len() > MAX_BYTES || !raw.is_ascii() {
         return Err("VALUE needs at most 16384 ASCII bytes".into());
     }
@@ -64,10 +68,65 @@ pub(crate) fn parse(raw: &str, node: impl FnMut(&str) -> Res<usize>) -> Res<Expr
     p.need("{")?;
     p.expr(1, 0)?;
     p.need("}")?;
-    if !p.rest.is_empty() {
+    let table = if table {
+        points(p.rest)?
+    } else if !p.rest.is_empty() {
         return Err("unexpected text after VALUE expression".into());
+    } else {
+        Vec::new()
+    };
+    Ok(Expr {
+        terms: p.terms,
+        table,
+    })
+}
+
+// A TABLE is an outer transfer function. The input may be any supported
+// expression. Keep the points out of the expression arena so its size and
+// derivative work don't grow with the number of intervals.
+fn points(raw: &str) -> Res<Vec<(f64, f64)>> {
+    let tokens = crate::parser::tokens(raw);
+    let mut args = tokens.strip_prefix(&["="]).unwrap_or(&tokens);
+    if args.starts_with(&["(", "("]) {
+        args = args[1..]
+            .strip_suffix(&[")"])
+            .ok_or("missing ')' after TABLE")?;
     }
-    Ok(Expr(p.terms))
+    let mut points: Vec<(f64, f64)> = Vec::new();
+    loop {
+        let ["(", x, ",", y, ")", rest @ ..] = args else {
+            return Err("expected TABLE (x,y) pairs".into());
+        };
+        let (x, y) = (number(x)?, number(y)?);
+        if let Some(&(a, b)) = points.last() {
+            let width = x - a;
+            if width <= 0. || !width.is_finite() || !((y - b) / width).is_finite() {
+                return Err("TABLE requires increasing inputs and finite slopes".into());
+            }
+        }
+        points.push((x, y));
+        if rest.is_empty() {
+            return Ok(points);
+        }
+        args = rest.strip_prefix(&[","]).unwrap_or(rest);
+    }
+}
+
+fn transfer(table: &[(f64, f64)], x: f64) -> (f64, f64) {
+    if table.is_empty() {
+        return (x, 1.);
+    }
+    if x <= table[0].0 {
+        return (table[0].1, 0.);
+    }
+    let i = table.partition_point(|&(t, _)| t <= x);
+    let (a, b) = table[i - 1];
+    if i == table.len() {
+        return (b, 0.);
+    }
+    let (c, d) = table[i];
+    let slope = (d - b) / (c - a);
+    (b + (x - a) * slope, slope)
 }
 
 impl<'a, F: FnMut(&str) -> Res<usize>> Parser<'a, F> {
@@ -148,6 +207,11 @@ impl<'a, F: FnMut(&str) -> Res<usize>> Parser<'a, F> {
             };
             self.need(")")?;
             return Ok(v);
+        }
+        if name == "abs" {
+            let k = self.expr(1, depth + 1)?;
+            self.need(")")?;
+            return self.push(Term::Abs(k));
         }
         if !matches!(name.as_str(), "if" | "limit" | "min" | "max") {
             return Err(format!("unsupported VALUE function '{name}'"));
@@ -261,13 +325,13 @@ impl Expr {
     // Locate simple comparator boundaries without evaluating inactive IF
     // arms. Nested logic and nonlinear tests retain the adaptive LTE check.
     pub(crate) fn crossing(&self, x: &[Complex64], y: &[Complex64]) -> Option<f64> {
-        let Term::If(test, _, _) = *self.0.last()? else {
+        let Term::If(test, _, _) = *self.terms.last()? else {
             return None;
         };
-        let Term::Binary(Op::Lt | Op::Gt | Op::Ge | Op::Le, l, r) = self.0[test] else {
+        let Term::Binary(Op::Lt | Op::Gt | Op::Ge | Op::Le, l, r) = self.terms[test] else {
             return None;
         };
-        let read = |k: usize, v: &[Complex64]| match self.0[k] {
+        let read = |k: usize, v: &[Complex64]| match self.terms[k] {
             Term::Voltage(i) => Some(v[i].re),
             Term::Literal(f) => Some(f),
             _ => None,
@@ -284,11 +348,12 @@ impl Expr {
         Some(before / (before - after))
     }
     fn value(&self, k: Id, x: &[Complex64], v: &mut [f64]) -> Res<f64> {
-        let y = match self.0[k] {
+        let y = match self.terms[k] {
             Term::Literal(n) => n,
             Term::Voltage(0) => 0.,
             Term::Voltage(i) => x.get(i).ok_or("invalid VALUE voltage index")?.re,
             Term::Neg(i) => -self.value(i, x, v)?,
+            Term::Abs(i) => self.value(i, x, v)?.abs(),
             Term::Binary(op, a, b) => apply(op, self.value(a, x, v)?, self.value(b, x, v)?)?,
             Term::If(test, a, b) => {
                 let selected = if self.value(test, x, v)? != 0. { a } else { b };
@@ -315,10 +380,13 @@ impl Expr {
         let mut v = [0.; MAX_TERMS];
         let mut adj = [0.; MAX_TERMS];
         let mut gradient = Vec::new();
-        let root = self.0.len() - 1;
-        let value = self.value(root, x, &mut v)?;
-        adj[root] = 1.;
-        for (i, &term) in self.0.iter().enumerate().rev() {
+        let root = self.terms.len() - 1;
+        let (value, slope) = transfer(&self.table, self.value(root, x, &mut v)?);
+        if !value.is_finite() {
+            return Err("non-finite TABLE result".into());
+        }
+        adj[root] = slope;
+        for (i, &term) in self.terms.iter().enumerate().rev() {
             let d: f64 = adj[i];
             if d == 0. {
                 continue;
@@ -330,6 +398,7 @@ impl Expr {
                 Term::Literal(_) | Term::Voltage(0) => {}
                 Term::Voltage(node) => gradient.push((node, d)),
                 Term::Neg(k) => adj[k] = -d,
+                Term::Abs(k) => adj[k] = if v[k] == 0. { 0. } else { d * v[k].signum() },
                 Term::If(test, a, b) => adj[if v[test] != 0. { a } else { b }] = d,
                 Term::Limit(k, a, b) => adj[limit(&v, k, a, b)] = d,
                 Term::Binary(op, a, b) => match op {
@@ -380,7 +449,7 @@ mod tests {
     use super::*;
 
     fn expression(raw: &str) -> Res<Expr> {
-        parse(raw, |s| match s {
+        parse(raw, false, |s| match s {
             "x" => Ok(1),
             "y" => Ok(2),
             _ => Err("unknown probe".into()),

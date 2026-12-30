@@ -53,7 +53,8 @@ pub(crate) enum Kind {
         voltage: bool,
         expr: crate::behavior::Expr,
     },
-    H {
+    CurrentControlled {
+        voltage: bool,
         control: String,
         index: usize,
         gain: f64,

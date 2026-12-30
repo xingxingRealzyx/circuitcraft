@@ -40,8 +40,9 @@ target/release/circuitcraft solve examples/orion-reset.cir > target/reset.json
 | 检查交流反馈裕度 | `stability` | [三极点开环扫频](docs/stability.md) |
 | 联合求解模拟网络与同步逻辑 | `check-mixed`、`mixed` | [迟滞控制、分频和 ΣΔ](docs/mixed.md) |
 | 复核层级模型与自有库 | `check`、`solve`、离线脚本 | [参数传递](docs/subcircuits.md)、[行为源](docs/behavior.md)、[器件审计](docs/library-coverage.md)、[输出电容](docs/output-network.md) |
+| 批量复核电源模板 | `check_power_templates.py`、`check_power_vendors.py` | [无源支路和缺失模型](docs/power-templates.md)、[三款 TI 芯片的完整瞬态与对照](docs/power-vendors.md) |
 
-运行 `python3 -B tools/verify_advanced.py --bin target/release/circuitcraft` 可复验开发版示例。加入 `--matrix sparse` 可强制稀疏求解。原厂完整启动的[对照试验](docs/vendor-startup.md)单列，需有授权的本地模型。
+运行 `python3 -B tools/verify_advanced.py --bin target/release/circuitcraft` 可复验开发版示例。加入 `--matrix sparse` 可强制稀疏求解。原厂对照需有权使用的本机模型。可分别检查 [TPS62162](docs/vendor-startup.md)，以及 [TPS62160、TLV75533P 和 TPS22919](docs/power-vendors.md) 的启动、减载与恢复。后三款使用隔离的候选绑定，常规选件和模型发布状态保持不变。
 
 **开发版源码**新增 [MOS 体二极管](docs/charge.md#mos-体二极管)的正反偏、交流和瞬态分析。与 ngspice 47 对照时，[自动选择](tests/ngspice-47.json)和[强制稀疏](tests/ngspice-47-sparse.json)分别通过 14 个样例的 49 项检查，每组覆盖 11,538 个采样点。
 
@@ -115,7 +116,7 @@ target/release/circuitcraft study examples/divider-study.json > target/divider.j
 | `A1 out plus minus hi lo op` | CircuitCraft 五端单极点运放，hi、lo 是供电节点 |
 | `X1 in fb out gaincell` | 按位置连接的[子电路](docs/subcircuits.md)，支持前向引用、分层调用和局部模型 |
 | `.param f=1k`、`V1 a 0 SIN(0 1 {f})` | [参数与层级作用域](docs/subcircuits.md) |
-| `G1 a 0 p n 1m`、`H1 b 0 V1 100` | 跨导与跨阻源，E/G 还支持 [VALUE](docs/behavior.md) |
+| `G1 a 0 p n 1m`、`H1 b 0 V1 100`、`F1 c 0 V1 2` | 跨导、跨阻和电流控制电流源。E/G 支持 [VALUE、TABLE 和 POLY(2)](docs/behavior.md) |
 | `.temp 85`、`.ic V(out)=1` | 工作温度、瞬态初始电压。参见[电源和激励](docs/power.md)中的 PULSE、SW、VSWITCH、T 等 |
 | `.op` | 直流工作点，电感短路，电容开路 |
 | `.dc V1 0 3.3 0.1` | 对一只独立源做等步长直流扫描，可反向 |
