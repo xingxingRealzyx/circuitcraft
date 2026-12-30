@@ -117,7 +117,7 @@ class Window:
         return result
 
 
-def analyze(case, rows, *, uniform=False):
+def analyze(case, rows, *, uniform=False, reference_step_ns=None):
     """Use the same windows on the native fixed output and the adaptive reference."""
     stop, release, restore, off = [u * 1e-6 for u in
                                    (case.stop_us, case.release_us, case.restore_us, case.disable_us)]
@@ -125,8 +125,8 @@ def analyze(case, rows, *, uniform=False):
     windows = {name: Window(case, end - case.window_us, end, level)
                for name, end, level in zip(PHASES, ends, (1., .5, 1.))}
     jumps = {key: dict(min_v=math.inf, max_v=-math.inf) for key in ("release", "reapply")}
-    dt = case.step_ns * 1e-9
-    ncols = 7 if case.buck else 5
+    dt = (reference_step_ns if reference_step_ns is not None else case.step_ns) * 1e-9
+    ncols = 1 + sum(map(len, case.probes))
     previous = t90 = None
     peak = peak_i = pre_enable = 0.
     threshold = .9 * case.vout
@@ -136,6 +136,8 @@ def analyze(case, rows, *, uniform=False):
                 "invalid trace sample")
         t, vin, out = row[:3]
         require(abs(vin - case.vin * min(t / 100e-6, 1.)) < 1e-5, "wrong input ramp")
+        if case.vbias:
+            require(abs(row[4] - case.vbias * min(t / 100e-6, 1.)) < 1e-5, "wrong bias ramp")
         if uniform:
             require(abs(t - (n - 1) * dt) < 1e-15, "wrong native time grid")
         if off:
@@ -165,7 +167,7 @@ def analyze(case, rows, *, uniform=False):
     require(previous and abs(previous[0] - stop) < 1e-14 and (not uniform or n == case.count),
             "incomplete transient")
     stats = {name: w.result() for name, w in windows.items()}
-    criteria = dict(started=t90 is not None and (0 if case.buck else 150e-6) < t90 < windows["nominal"].start,
+    criteria = dict(started=t90 is not None and (150e-6 if off else 0.) < t90 < windows["nominal"].start,
                     output_peak=peak <= case.vout * 1.05,
                     load_steps=all(j["min_v"] >= case.vout * .95 for j in jumps.values()),
                     windows=all(all(w["criteria"].values()) for w in stats.values()))

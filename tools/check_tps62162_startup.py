@@ -147,6 +147,8 @@ def run_solver(binary, directory, netlist):
     check(proc.returncode == 0 and not re.search(r"error|warning|failed|aborted|fatal", log, re.I),
           "ngspice reported a warning or failure")
     check("Compatibility modes selected: ps a" in log, "expected PSpice mode")
+    if re.search(rb"(?im)^\.options\b[^\r\n]*\bklu\b", netlist):
+        check("Using KLU as Direct Linear Solver" in log, "expected ngspice KLU solver")
     return directory / "startup.raw"
 
 
