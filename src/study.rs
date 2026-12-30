@@ -275,6 +275,8 @@ impl Device {
     fn slot(&mut self, key: &str) -> Option<&mut f64> {
         Some(match (&mut self.kind, key) {
             (Kind::R(x) | Kind::L(x) | Kind::C(x), "value") => x,
+            (Kind::Saturable(core), "value") => &mut core.l0,
+            (Kind::Saturable(core), "iknee") => &mut core.knee,
             (Kind::V(s) | Kind::I(s), "dc") => &mut s.dc,
             (Kind::S { model, .. }, "ron") => &mut model.ron,
             (Kind::S { model, .. }, "roff") => &mut model.roff,
@@ -309,6 +311,9 @@ impl Device {
                 if !(model.tau > 0. && model.tau.is_finite()) {
                     return Err("OPAMP time constant out of range".into());
                 }
+            }
+            Kind::Saturable(c) if c.l0 * c.floor <= 0. || !(c.knee * c.l0).is_finite() => {
+                return Err("inductor flux out of range".into());
             }
             Kind::M { model, .. } => model.threshold = model.sign * self.vto,
             Kind::S { model, .. }

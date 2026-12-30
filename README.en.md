@@ -10,7 +10,8 @@ The development CLI supports [RV32 and 74HC functional simulation](docs/digital.
 
 Build the current source for the commands below. The released 0.6.0 preview and desktop integration have separate feature sets.
 
-- [Power and probes](docs/power.md) covers SIN and PULSE, voltage-controlled switches, lossless T lines, G and H sources, transient initial voltages and `periodic` forced settling. Use `check-trace` and `trace` to save selected transient probes.
+- [Power and probes](docs/power.md) covers SIN and PULSE, voltage-controlled switches, lossless T lines, G and H sources, transient initial voltages and `periodic` forced settling. Use `check-trace` and `trace` to save selected transient probes. [Gear integration](docs/gear.md) is opt-in for stiff switching circuits. It supports a maximum internal step independent of the output grid. The [TPS62162 regression](docs/vendor-startup.md) compares native traces with a smaller step and a separate ngspice reference using a local vendor file.
+- [Magnetics](docs/magnetics.md) describes the reversible saturation model, bias-dependent inductance and an illustrative frequency-dependent winding loss network.
 - [Subcircuits](docs/subcircuits.md) support scoped parameters, continuations and [memoryless E/G expressions](docs/behavior.md). [Model validation](docs/vendor-startup.md) separates native results from an optional external ngspice reference.
 - [Parameter studies](docs/study.md) include active instance variations, a temperature grid and integrated noise. Temperature affects specified passive coefficients, junction conduction and thermal noise. MOS channel parameters and amplifier characteristics stay fixed.
 - [Mixed transients](docs/mixed.md) sample the analog solution and feed clocked logic back through finite-slope sources. [Spectrum](docs/spectrum.md) measures FFT bins and THD. [Stability](docs/stability.md) estimates margins from an explicitly opened feedback loop.

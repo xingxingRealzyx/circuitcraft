@@ -22,6 +22,18 @@ pub(super) struct Sparse {
 #[derive(Default)]
 pub(crate) struct Cache(RefCell<Option<Factors>>);
 
+impl Cache {
+    pub(super) fn order(&self) -> Vec<(usize, usize)> {
+        self.0
+            .borrow()
+            .as_ref()
+            .unwrap()
+            .pivots
+            .iter()
+            .map(|p| (p.row, p.col))
+            .collect()
+    }
+}
 impl Sparse {
     pub fn new(n: usize) -> Self {
         let mut rows = vec![Row::new(); n];
@@ -42,6 +54,18 @@ impl Sparse {
                 self.rows[row].remove(&col);
             }
         }
+    }
+
+    pub(super) fn defect(&self, x: &[C]) -> f64 {
+        let mut norm = 0f64;
+        for (row, b) in self.rows.iter().zip(&self.rhs) {
+            let r = row.iter().fold(-*b, |v, (&j, a)| v + *a * x[j]);
+            if !r.is_finite() {
+                return f64::INFINITY;
+            }
+            norm = norm.max(r.norm());
+        }
+        norm
     }
 
     pub fn solve(self, labels: &[String], cache: &Cache) -> Result<Vec<C>, String> {

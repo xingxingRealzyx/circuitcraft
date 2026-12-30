@@ -69,6 +69,32 @@ pub(super) fn element_at(
             };
             Kind::C(passives(literal, tc)?)
         }
+        (b'l', [value, tc @ ..])
+            if tc
+                .iter()
+                .any(|s| s.eq_ignore_ascii_case("iknee") || s.eq_ignore_ascii_case("lratio")) =>
+        {
+            let terms = parameters(tc, &["iknee", "lratio", "tc1", "tc2"])?;
+            let (&knee, &floor) = (
+                terms.get("iknee").ok_or("missing IKNEE")?,
+                terms.get("lratio").ok_or("missing LRATIO")?,
+            );
+            let dt = temperature - crate::solver::TEMP_C;
+            let l0 = positive(value)?
+                * (1.
+                    + dt * (terms.get("tc1").copied().unwrap_or(0.)
+                        + dt * terms.get("tc2").copied().unwrap_or(0.)));
+            if !(knee > 0.
+                && floor > 0.
+                && floor < 1.
+                && l0 * floor > 0.
+                && l0.is_finite()
+                && (knee * l0).is_finite())
+            {
+                return Err("expected IKNEE>0, 0<LRATIO<1 and finite positive inductance".into());
+            }
+            Kind::Saturable(crate::circuit::Core { l0, knee, floor })
+        }
         (b'l', [value, tc @ ..]) => Kind::L(passives(value, tc)?),
         (b'd', [id]) => {
             let Model::D(model) = get(id)? else {

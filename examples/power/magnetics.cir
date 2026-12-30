@@ -1,0 +1,11 @@
+Illustrative saturating inductor with a single winding-loss pole
+* Assumed values only. No part number, vendor fit or hysteresis.
+* Iprobe injects the DC bias and a normalized 1 A small-signal current.
+Iprobe 0 port DC 1.5 AC 1
+Lcore port copper 8u IKNEE=1.5 LRATIO=0.25
+Rdc copper winding 40m
+Rskin winding 0 200m
+Lskin winding 0 100n
+.op
+.ac dec 20 1k 10meg
+.end

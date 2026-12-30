@@ -162,6 +162,17 @@ impl<'a> Charge<'a> {
     fn companion(&self, h: History<'_>, q: f64) -> Result<(f64, f64), String> {
         let k = self.branch;
         let (a, i) = match h {
+            History::Gear {
+                step,
+                previous,
+                older,
+                ratio: r,
+            } => {
+                let a = (1. + 2. * r) / (1. + r) / step;
+                let b = r * r / (1. + r) / step;
+                let last = self.tangent(previous)?[0];
+                (a, a * (q - last) + b * (self.tangent(older)?[0] - last))
+            }
             History::Euler { step, previous } => {
                 (1. / step, (q - self.tangent(previous)?[0]) / step)
             }

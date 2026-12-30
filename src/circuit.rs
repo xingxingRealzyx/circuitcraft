@@ -24,6 +24,7 @@ pub(crate) enum Kind {
     R(f64),
     C(f64),
     L(f64),
+    Saturable(Core),
     V(Source),
     I(Source),
     D(Diode),
@@ -76,6 +77,24 @@ pub(crate) enum Kind {
         low: usize,
         model: OpAmp,
     },
+}
+
+/// Reversible flux law with a positive high-current asymptote.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Core {
+    pub l0: f64,
+    pub knee: f64,
+    pub floor: f64,
+}
+impl Core {
+    pub fn flux(self, i: f64) -> f64 {
+        let u = i / self.knee;
+        self.l0 * (self.floor * i + (1. - self.floor) * self.knee * u.atan())
+    }
+    pub fn incremental(self, i: f64) -> f64 {
+        let u = i / self.knee;
+        self.l0 * (self.floor + (1. - self.floor) / (1. + u * u))
+    }
 }
 
 #[derive(Debug, Default, Clone)]

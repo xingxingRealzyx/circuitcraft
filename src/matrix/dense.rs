@@ -17,6 +17,19 @@ impl Dense {
         self.rows[row][col] += value.into();
     }
 
+    pub(super) fn defect(&self, x: &[C]) -> f64 {
+        let n = x.len();
+        let mut norm = 0f64;
+        for row in &self.rows {
+            let r = row.iter().zip(x).fold(-row[n], |v, (a, x)| v + *a * *x);
+            if !r.is_finite() {
+                return f64::INFINITY;
+            }
+            norm = norm.max(r.norm());
+        }
+        norm
+    }
+
     pub fn solve(mut self, labels: &[String]) -> Result<Vec<C>, String> {
         let n = self.rows.len();
         for (i, row) in self.rows.iter_mut().enumerate() {

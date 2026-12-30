@@ -39,7 +39,12 @@ impl Solver<'_> {
     // fast LC mode in *both* trial solutions before we even observe it.
     // Seed the controller using the smallest LC time scale. This is only
     // a starting guess: settled modes must not constrain the whole run.
-    fn step_limits(&self, t0: f64, t: f64, previous: &[C]) -> Result<(f64, f64), String> {
+    pub(super) fn step_limits(
+        &self,
+        t0: f64,
+        t: f64,
+        previous: &[C],
+    ) -> Result<(f64, f64), String> {
         let mut min_l = f64::INFINITY;
         let mut min_c = self
             .capacitors
@@ -54,6 +59,7 @@ impl Solver<'_> {
         let mut restart = t0 == 0.;
         for e in &self.circuit.elements {
             match &e.kind {
+                Kind::Saturable(core) => min_l = min_l.min(core.l0 * core.floor),
                 Kind::L(l) => min_l = min_l.min(*l),
                 Kind::V(src) | Kind::I(src) => {
                     if let Some(s) = src.sine
@@ -108,7 +114,7 @@ impl Solver<'_> {
             })
     }
 
-    fn state_error(
+    pub(super) fn state_error(
         &self,
         coarse: &[C],
         fine: &[C],
@@ -168,7 +174,7 @@ impl Solver<'_> {
         for (element, &branch) in self.circuit.elements.iter().zip(&self.branches) {
             let (a, b, floor) = match element.kind {
                 Kind::A { .. } => (coarse[branch + 1].re, fine[branch + 1].re, VOLT_TOL),
-                Kind::L(_) => (coarse[branch].re, fine[branch].re, AMP_TOL),
+                Kind::L(_) | Kind::Saturable(_) => (coarse[branch].re, fine[branch].re, AMP_TOL),
                 _ => continue,
             };
             compare(branch, a, b, floor, REL_TOL);
@@ -227,6 +233,7 @@ impl Solver<'_> {
         control.suggested = control.suggested.min(first);
         let mut retries = 0;
         let mut diagnostic = None;
+        let mut last_retry = String::new();
         let mut euler = false;
         let mut now = t0;
         let mut state = previous.to_vec();
@@ -252,7 +259,9 @@ impl Solver<'_> {
             let half = now + 0.5 * dt;
             if !(now < half && half < end) {
                 let detail = if retries > 0 {
-                    format!(", Newton iteration failed after {retries} step reductions")
+                    format!(
+                        ", Newton iteration failed after {retries} step reductions: {last_retry}"
+                    )
                 } else if let Some((err, k, a, b)) = diagnostic {
                     format!(
                         ", last rejected state at {} (coarse {a:e}, refined {b:e}, normalized error {err:e})",
@@ -282,6 +291,7 @@ impl Solver<'_> {
                     // with an L-stable first-order pair at the same step
                     // before reducing h. Both trials must still converge
                     // and satisfy the full local error test.
+                    last_retry = err;
                     if euler {
                         control.suggested = dt * 0.25;
                         retries += 1;
@@ -346,7 +356,14 @@ impl Solver<'_> {
     ) -> Result<(Vec<C>, Vec<C>), String> {
         let step = t - t0;
         let finish = |mode, seed: &[C]| {
-            let next = self.solve(mode, seed)?;
+            let stage = if matches!(mode, Mode::Time(_, History::Euler { .. })) {
+                "Euler"
+            } else {
+                "BDF2"
+            };
+            let next = self
+                .solve(mode, seed)
+                .map_err(|e| format!("{e} [{stage} t={t:e}]"))?;
             let currents = self.currents(mode, &next)?;
             Ok((next, currents))
         };
@@ -356,10 +373,12 @@ impl Solver<'_> {
             return finish(Mode::Time(t, History::Euler { step, previous }), previous);
         }
         let mid = t0 + GAMMA * step;
-        let stage = self.solve(
-            Mode::Time(mid, History::Trapezoid { step, previous }),
-            previous,
-        )?;
+        let stage = self
+            .solve(
+                Mode::Time(mid, History::Trapezoid { step, previous }),
+                previous,
+            )
+            .map_err(|e| format!("{e} [TR t={mid:e}]"))?;
         finish(
             Mode::Time(
                 t,

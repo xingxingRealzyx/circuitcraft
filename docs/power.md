@@ -62,7 +62,7 @@ target/release/circuitcraft check-trace examples/power/trace.json
 target/release/circuitcraft trace examples/power/trace.json > target/probes.json
 ```
 
-[请求](../examples/power/trace.json)包含一条瞬态网表、`voltages` 节点列表及 `currents` 元件列表。可省略任一列表，共 1 至 1,024 路。预检检查回流路径、矩阵和输出规模，解析大小写并拒绝重复、地及内部探针。报告预算按探针数与时间点数的乘积计算，最多 200 万个值。上限仍为 10 万个时间点和 100 万次内部试步。全电路状态仍参与求解。报告含 `check`、`time_s`、`voltages_v` 和 `currents_a`。Rust 入口为 `circuitcraft::trace::{check, solve, check_with_backend, solve_with_backend}`。完整报告与选择性报告共享同一积分流程。
+[请求](../examples/power/trace.json)包含一条瞬态网表、`voltages` 节点列表及 `currents` 元件列表。可省略任一列表，共 1 至 1,024 路。预检检查回流路径、矩阵和输出规模，解析大小写并拒绝重复、地及内部探针。报告预算按探针数与时间点数的乘积计算，最多 200 万个值。输出最多 10 万个时间点。默认 TR-BDF2 最多试步 100 万次，选用 [Gear](gear.md) 时为 600 万次。全电路状态仍参与求解。报告含 `check`、`time_s`、`voltages_v` 和 `currents_a`。Rust 入口为 `circuitcraft::trace::{check, solve, check_with_backend, solve_with_backend}`。默认选择性报告与完整报告使用相同的 TR-BDF2 流程。只有 `trace` 支持选择 Gear。偏置电感和损耗支路另见[磁性元件](magnetics.md)。
 
 ## 支持的建模语法
 

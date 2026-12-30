@@ -258,6 +258,31 @@ fn limit(v: &[f64], x: Id, a: Id, b: Id) -> Id {
 }
 
 impl Expr {
+    // Locate simple comparator boundaries without evaluating inactive IF
+    // arms. Nested logic and nonlinear tests retain the adaptive LTE check.
+    pub(crate) fn crossing(&self, x: &[Complex64], y: &[Complex64]) -> Option<f64> {
+        let Term::If(test, _, _) = *self.0.last()? else {
+            return None;
+        };
+        let Term::Binary(Op::Lt | Op::Gt | Op::Ge | Op::Le, l, r) = self.0[test] else {
+            return None;
+        };
+        let read = |k: usize, v: &[Complex64]| match self.0[k] {
+            Term::Voltage(i) => Some(v[i].re),
+            Term::Literal(f) => Some(f),
+            _ => None,
+        };
+        let before = read(l, x)? - read(r, x)?;
+        let after = read(l, y)? - read(r, y)?;
+        if before == after
+            || (before != 0.
+                && after != 0.
+                && before.is_sign_positive() == after.is_sign_positive())
+        {
+            return None;
+        }
+        Some(before / (before - after))
+    }
     fn value(&self, k: Id, x: &[Complex64], v: &mut [f64]) -> Res<f64> {
         let y = match self.0[k] {
             Term::Literal(n) => n,

@@ -1,5 +1,6 @@
 """Run with python3 -B -m unittest discover -s tests -p test_vendor_startup.py."""
 import copy
+import json
 from pathlib import Path
 import sys
 import tempfile
@@ -9,7 +10,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import check_tps62162_startup as startup
 import check_closed_loop as bench
 import check_tps62162_native as native
-import json
+import compare_tps62162 as comparison
 
 
 def fixture():
@@ -84,6 +85,8 @@ class ReferenceTests(unittest.TestCase):
         deck = startup.deck(app, catalog.get)
         for full in (True,False):
             request = json.loads(native.request(deck, b"* synthetic", full))
+            self.assertEqual(request["integration"], "gear")
+            self.assertNotIn("max_internal_step_s", request)
             self.assertNotIn(".include",request["netlist"])
             self.assertNotIn(".options",request["netlist"])
             self.assertIn(".tran 10n 800u" if full else ".tran 100n 1u",request["netlist"])
@@ -158,6 +161,114 @@ class ReferenceTests(unittest.TestCase):
                 f.seek(0)
                 with self.assertRaisesRegex(ValueError, reason):
                     next(startup.records(f))
+
+
+def trace_check(payload):
+    q = json.loads(payload)
+    return dict(format="circuitcraft.trace-check/1", version="test", temperature_c=27,
+                input_sha256=comparison.sha(payload), netlist_sha256=comparison.sha(q["netlist"].encode()),
+                integration="gear", voltages=q["voltages"], currents=q["currents"], samples=80001,
+                matrix=dict(backend="sparse", unknowns=660))
+
+
+def gear_stats(fine=False):
+    n = 160000 if fine else 80000
+    return dict(trials=n + 10, accepted=n, newton_retries=1, error_rejections=4,
+                event_splits=5, first_order_steps=7, symbolic_reuses=n * 2, smallest_step_s=1e-12,
+                largest_step_s=5e-9 if fine else 1e-8, max_scaled_error=.997)
+
+
+class ComparisonTests(unittest.TestCase):
+    def test_request_and_diagnostic_identity(self):
+        app, catalog = fixture()
+        deck = startup.deck(app, catalog.get)
+        for cap in (0., -1., float("nan"), float("inf")):
+            with self.assertRaisesRegex(ValueError, "cap"):
+                native.request(deck, b"* synthetic", True, max_internal_step_s=cap)
+        payload = native.request(deck, b"* synthetic", True, max_internal_step_s=5e-9)
+        check = dict(trace_check(payload), max_internal_step_s=5e-9)
+        native.verify_check(check, payload, 80001)
+        for field, wrong in (("input_sha256", "wrong"), ("integration", "tr_bdf2"),
+                             ("max_internal_step_s", 1e-8), ("samples", 11),
+                             ("voltages", ["in", "sw", "out", "pg"])):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "preflight"):
+                native.verify_check(dict(check, **{field: wrong}), payload, 80001)
+        native.diagnostics(check, gear_stats(True), 1e-8)
+        for field, wrong in (("trials", 1), ("max_scaled_error", 1.3),
+                             ("newton_retries", -1), ("largest_step_s", 1e-8)):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, "diagnostics"):
+                native.diagnostics(check, dict(gear_stats(True), **{field: wrong}), 1e-8)
+
+    def test_solved_file_order_grid_and_same_deck_refinement(self):
+        t, vin, vout, sw, pg, i = map(list, zip(*trace()))
+        req = dict(netlist="synthetic", integration="gear", voltages=["d","c","b","a"],
+                   currents=["l"])
+        check = trace_check(json.dumps(req).encode())
+        report = dict(preview=False, trace_check=check, result=dict(kind="tran", version="test",
+                      axis=t, current=i, voltage=vout, extra_voltages_v=dict(c=vin, b=sw, a=pg),
+                      diagnostics=gear_stats()))
+        raw = comparison.pcb_result(report)
+        base = comparison.measure(raw, check)
+        self.assertEqual(base["status"], "PASS")
+        self.assertAlmostEqual(base["t90_s"], .00024)
+        payload = json.dumps(dict(req, max_internal_step_s=5e-9)).encode()
+        raw.update(check=dict(trace_check(payload), max_internal_step_s=5e-9),
+                   diagnostics=gear_stats(True))
+        fine = comparison.finer(raw, req, payload, check)
+        self.assertEqual(comparison.compare(fine, base)["status"], "PASS")
+        with self.assertRaisesRegex(ValueError, "differ only"):
+            comparison.finer(raw, dict(req, netlist="another"), payload, check)
+        with self.assertRaisesRegex(ValueError, "identity"):
+            comparison.finer(raw, req, payload, dict(check, version="different"))
+        with self.assertRaisesRegex(ValueError, "completed"):
+            comparison.pcb_result(dict(report, preview=True))
+        t[60125] += 1e-12
+        with self.assertRaisesRegex(ValueError, "grid"):
+            comparison.finer(raw, req, payload, check)
+        t.pop()
+        with self.assertRaisesRegex(ValueError, "incomplete"):
+            comparison.finer(raw, req, payload, check)
+
+    def test_reference_binding_and_passing_status_are_checked(self):
+        result = startup.analyze(trace())
+        identity = dict(application="test", revision=1, library_revision=3,
+                        library_sha256="catalog", reference_deck_sha256="deck")
+        report = dict(format="circuitcraft.external-startup/1", scope="external_reference_only",
+                      solver="ngspice-47", native_circuitcraft="NOT_TESTED",
+                      application_id="test", application_revision=1, library_revision=3,
+                      library_sha256="catalog", input_sha256={"vendor":startup.VENDOR_SHA},
+                      deck_sha256="deck", supply_v=5., ramp_s=.0001, nominal_load_ohm=11,
+                      release_a=.15, release_ramp_s=[.0005, .000502], reapply_ramp_s=[.00062, .000622],
+                      external_reference=result)
+        self.assertEqual(comparison.external(report, identity)["status"], "PASS")
+        for key, value in (("library_sha256", "other"), ("application_revision", 2),
+                           ("input_sha256", {"vendor":"other"}), ("nominal_load_ohm", 12),
+                           ("release_a", .3), ("deck_sha256", "different")):
+            with self.subTest(key=key), self.assertRaisesRegex(ValueError, "reference mismatch"):
+                comparison.external(dict(report, **{key:value}), identity)
+        result["windows"]["restored"]["residual_a"] = .01
+        with self.assertRaisesRegex(ValueError, "steady-state"):
+            comparison.external(report, identity)
+        for raw in ['{"a":1,"a":2}', '{"v":[NaN]}', '{"v":1e999}']:
+            with self.assertRaises(ValueError):
+                comparison.digest_json(raw)
+
+    def test_independent_deviation_limits(self):
+        result = startup.analyze(trace())
+        for path, value, bad in [(("t90_s",), .000255, "t90"),
+                                 (("windows", "lighter", "mean_v"), 3.311, "means"),
+                                 (("load_transients", "reapply", "min_v"), 3.279, "transients"),
+                                 (("status",), "FAIL", "individual")]:
+            changed = copy.deepcopy(result)
+            d = changed
+            for name in path[:-1]:
+                d = d[name]
+            d[path[-1]] = value
+            diff = comparison.compare(changed, result)
+            self.assertEqual(diff["status"], "FAIL")
+            self.assertEqual([k for k, v in diff["criteria"].items() if not v], [bad])
+        self.assertEqual(comparison.compare(dict(result, t90_s=None, status="FAIL"),
+                                            result)["status"], "FAIL")
 
 
 if __name__ == "__main__":

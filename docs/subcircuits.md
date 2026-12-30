@@ -73,7 +73,7 @@ python3 -B tools/check_tps62162_passives.py --library /path/to/TPS62162_TRANS.li
 
 `regulator_check` 给出完整网表的预检结果。输入在 1 µs 内从 0 V 上升至 5 V，使用 2.2 µH 和 22 µF 的 LDCR、CESR 实例，检查 800 µs 瞬态请求的参数、规模和采样预算。在本次验证中，稀疏求解器预检读到 332 个节点、551 个器件及 663 个矩阵未知量。默认只做预检，报告标记为 `regulator_transient = not_run`，不能由预检推断启动、收敛或稳压能力。可加 `--early-transient` 实算前 100 ns 的 11 个输出点。此时输入仅到 0.5 V。
 
-`runs` 在 1 kHz 至 100 MHz 内的 51 个频点，分别用 `R+jωL` 和 `R+jωL+1/(jωC)` 核对两个模型。每种矩阵后端比较 204 个复阻抗值，允许最大相对误差 10⁻⁸。复阻抗检查仅覆盖这两个无源模型。完整电源级的瞬态启动还需单独复核，参见[外部启动基准](vendor-startup.md)。这里的 CLI 结果不会更改 PCBCraft 自有库的模型审核状态，原理图导入仍受其预检限制。
+`runs` 在 1 kHz 至 100 MHz 内的 51 个频点，分别用 `R+jωL` 和 `R+jωL+1/(jωC)` 核对两个模型。每种矩阵后端比较 204 个复阻抗值，允许最大相对误差 10⁻⁸。复阻抗检查仅覆盖这两个无源模型。完整电源级另有[原生启动、负载阶跃和外部对照](vendor-startup.md)。这里的 CLI 结果不会更改 PCBCraft 自有库的模型审核状态，原理图导入仍受其预检限制。
 
 ## Static parameters and vendor checks
 
@@ -81,7 +81,7 @@ Declare constants with `.param` and public defaults after `.subckt` pins. Supply
 
 E and G sources accept `VALUE {expression}`. Voltage probes are bound by instance, while inner constants such as `{threshold}` are resolved before solving. H sources refer to local independent voltage sources. T lines and transient `.ic` node voltages follow the same pin mapping. In behavioral expressions, `^` denotes logical XOR. Static parameter expressions use it for powers.
 
-Run the filter and offline verification commands above to reproduce the analytical checks. The TI check requires a local copy of SLVM430B. The native check covers all definitions with a fixed regulator preflight circuit. Use `--early-transient` to solve the first 100 ns. The script does not solve the complete transient. Each matrix backend verifies 204 AC impedances for the passive LDCR and CESR definitions over 51 frequencies. The regulator startup transient requires separate validation.
+Run the filter and offline verification commands above to reproduce the analytical checks. The TI check requires a local copy of SLVM430B. The native check covers all definitions with a fixed regulator preflight circuit. Use `--early-transient` to solve the first 100 ns. The script does not solve the complete transient. Each matrix backend verifies 204 AC impedances for the passive LDCR and CESR definitions over 51 frequencies. See the [separate native and external startup checks](vendor-startup.md) for the complete power stage.
 
 ## 限制与排查
 

@@ -93,7 +93,14 @@ impl Solver<'_> {
         let mut previous_gain = 0.;
         for (i, &hz) in frequency_hz.iter().enumerate() {
             let mut a = Matrix::adjoint(self.matrix, probe.output, probe.reference);
-            self.stamp(&mut a, Mode::Ac(hz, bias), bias, false, false)?;
+            self.stamp(
+                &mut a,
+                Mode::Ac(hz, bias),
+                bias,
+                false,
+                false,
+                super::BiasAssist::OFF,
+            )?;
             let y = a
                 .solve(&self.labels, &self.cache)
                 .map_err(|e| format!("noise at {hz} Hz: {e}"))?;

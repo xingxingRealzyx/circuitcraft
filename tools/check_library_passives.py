@@ -52,6 +52,65 @@ def read(root, name, limit=16):
     return json.loads(raw, object_pairs_hook=unique), sha256(raw).hexdigest()
 
 
+def spice_inventory(sdk, root, pin, entries):
+    """Check the reviewed metadata separately from each content-addressed file."""
+    reviewed = [e for e in entries if e["kind"] == "spice" and e["review"]["status"] == "reviewed"]
+    items = {}
+    # Older snapshots with no reviewed SPICE models have no distribution list
+    # and can still be checked by their original SDK.
+    if not reviewed:
+        return dict(policy_sha256=None, ready=0, missing_external=0, items=items)
+    policy, policy_hash = read(root, "models/spice-files.json")
+    internal, external = policy.get("internal"), policy.get("external")
+    ids = {e["part_id"] for e in reviewed}
+    require(set(policy) == {"format", "internal", "external"}
+            and policy["format"] == "craft.spice-files/1" and len(ids) == len(reviewed)
+            and isinstance(internal, dict) and isinstance(external, dict)
+            and set(internal).isdisjoint(external) and (set(internal) | set(external)) == ids
+            and set(internal.values()).isdisjoint(external.values()), "invalid SPICE distribution policy")
+    levels = {"estimated": "L1", "vendor": "L2", "measured": "L3"}
+    for entry in reviewed:
+        pid = entry["part_id"]
+        require(re.fullmatch("[a-zA-Z0-9_-]+", pid), "invalid SPICE part ID")
+        model, digest = read(root, f"models/{pid}/spice.json")
+        data, basis = model["data"], model["basis"]
+        key = data["file_sha256"]
+        require(digest == entry["sha256"] and model["part_id"] == pid and basis in levels
+                and data["kind"] == "spice" and re.fullmatch("[0-9a-f]{64}", key),
+                f"{pid}: SPICE descriptor mismatch")
+        package = "internal" if pid in internal else "external"
+        require(policy[package].get(pid) == key
+                and (package != "internal" or basis == "estimated"),
+                f"{pid}: inconsistent SPICE distribution policy")
+        path = root / "spice" / (key + ".cir")
+        require(not path.parent.is_symlink() and not path.is_symlink() and path.resolve() == path,
+                f"{pid}: linked SPICE file")
+        try:
+            size = path.stat().st_size
+        except FileNotFoundError:
+            require(package == "external", f"{pid}: missing {package} SPICE file")
+            # An absent, explicitly external file is the only non-fatal case.
+            receipt = json.loads(run([sdk, "model", root, pid, "spice"]), object_pairs_hook=unique)
+            size, status = None, "missing_external"
+        else:
+            require(path.is_file() and 0 < size <= 2 * 1024 * 1024,
+                    f"{pid}: invalid {package} SPICE file")
+            with path.open("rb") as f:
+                raw = f.read(size + 1)
+            require(len(raw) == size and sha256(raw).hexdigest() == key,
+                    f"{pid}: corrupt {package} SPICE file")
+            receipt = json.loads(run([sdk, "spice", root, pid]), object_pairs_hook=unique)
+            require(receipt["verified_bytes"] == size and receipt["level"] == levels[basis],
+                    f"{pid}: incorrect SPICE file receipt")
+            status = "ready"
+        require(receipt["pin"] == pin and receipt["entry"] == entry and receipt["model"] == model,
+                f"{pid}: SDK SPICE identity mismatch")
+        items[pid] = dict(status=status, distribution=package, level=levels[basis], basis=basis,
+                          descriptor_sha256=digest, file_sha256=key, verified_bytes=size)
+    ready = sum(item["status"] == "ready" for item in items.values())
+    return dict(policy_sha256=policy_hash, ready=ready, missing_external=len(items) - ready, items=items)
+
+
 def published(part):
     """Read the published symbol value independently of SDK conversion."""
     kind, unit = UNITS[part["symbol_kind"]]
@@ -146,6 +205,7 @@ def applications(index, pin, parts, spice, values):
         require(any(p.get("part_id") == app["part_id"] for p in t["parts"]),
                 f"{uid}: missing primary device")
         refs, absent, untested, options, bridges = set(), [], [], [], []
+        missing_external, alternates = [], []
         for p in t["parts"]:
             ref = p["ref"]
             require(ref and ref.upper() not in refs, f"{uid}: duplicate reference {ref}")
@@ -163,13 +223,20 @@ def applications(index, pin, parts, spice, values):
                     require(set(p["pins"]) == {"1", "2"}, f"{uid}/{ref}: invalid RLC pins")
                     if values[pid][0] == "jumper":
                         bridges.append(ref)
+                    if pid in spice:
+                        alternates.append(dict(key, status=spice[pid]["status"]))
                 elif pid in spice:
-                    untested.append(key)
+                    if spice[pid]["status"] == "missing_external":
+                        missing_external.append(key)
+                    else:
+                        untested.append(key)
                 else:
                     absent.append(key)
                     missing[pid] += 1
         if absent:
             status = "missing_models"
+        elif missing_external:
+            status = "missing_external_spice"
         elif untested:
             status = "spice_not_validated"
         elif options:
@@ -177,8 +244,8 @@ def applications(index, pin, parts, spice, values):
         else:
             status = "passive_only_not_solved"
         report = dict(id=uid, main_part_id=app["part_id"], status=status, missing_models=absent,
-                      spice_not_validated=untested, selection_required=options,
-                      jumper_refs=bridges)
+                      spice_not_validated=untested, missing_external_spice=missing_external,
+                      nominal_spice_alternatives=alternates, selection_required=options, jumper_refs=bridges)
         if not options:
             arms = divider(t, values)
             if arms:
@@ -265,14 +332,15 @@ def audit(root, sdk, tool):
             "catalog changed after SDK check")
     parts = {row["summary"]["part_id"]: row["summary"] for row in catalog["parts"]}
     require(len(parts) == len(catalog["parts"]) == check["parts"], "catalog size mismatch")
-    spice = set()
+    entries = []
     if pin["models_sha256"]:
         models, digest = read(root, "models/manifest.json")
         require(pin["models_sha256"] == digest and pin["models_revision"] == models["revision"]
                 and pin["library_revision"] == models["library_revision"]
                 and pin["library_sha256"] == models["library_sha256"], "model index mismatch")
-        spice = {e["part_id"] for e in models["entries"]
-                 if e["kind"] == "spice" and e["review"]["status"] == "reviewed"}
+        entries = models["entries"]
+    inventory = spice_inventory(sdk, root, pin, entries)
+    spice = inventory["items"]
     index, app_hash = read(root, "release/applications.json")
     passives = [p for p in parts.values() if p["symbol_kind"] in UNITS and p["pin_count"] == 2]
     with ThreadPoolExecutor(max_workers=4) as workers:
@@ -281,10 +349,11 @@ def audit(root, sdk, tool):
     ac = ac_check(tool, values)
     coverage, dividers = applications(index, pin, parts, spice, values)
     ratios = check_dividers(tool, dividers, values)
-    require(check == json.loads(run([sdk, "check", root]))
+    require(spice_inventory(sdk, root, pin, entries) == inventory
+            and check == json.loads(run([sdk, "check", root]))
             and app_hash == read(root, "release/applications.json")[1], "library changed during audit")
     return dict(format="circuitcraft.library-coverage/1", pin=pin, applications_sha256=app_hash,
-                parts=len(parts), reviewed_spice_parts=len(spice),
+                parts=len(parts), reviewed_spice_parts=len(spice), spice_files=inventory,
                 nominal_counts=dict(Counter(v[0] for v in values.values())),
                 jumper_merge_required=[pid for pid, v in values.items() if v[0] == "jumper"],
                 impedance=ac, isolated_dividers=ratios, applications=coverage)
@@ -315,6 +384,9 @@ def main():
         temp.chmod(0o600)
         temp.replace(destination)
     print(json.dumps({"parts": report["parts"], "nominal_counts": report["nominal_counts"],
+                      "reviewed_spice_parts": report["reviewed_spice_parts"],
+                      "spice_ready": report["spice_files"]["ready"],
+                      "spice_missing_external": report["spice_files"]["missing_external"],
                       "ac_checks": report["impedance"]["checks"],
                       "max_relative_error": report["impedance"]["max_relative_error"],
                       "isolated_dividers": report["isolated_dividers"]["count"],

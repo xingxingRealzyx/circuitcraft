@@ -58,8 +58,50 @@ python3 -B tools/check_tps62162_native.py --library "$library_root" --sdk "$sdk"
   --ti-model "$ti_model" --bin target/release/circuitcraft --full > "$out/native.json"
 ```
 
+原生脚本请求 `integration=gear`。单次求解默认超时 7,200 秒，可通过 `--timeout` 设置。预检和求解共用请求字节和探针顺序。报告中的 `diagnostics` 分别统计试步、接受步、牛顿重试、事件切分、误差拒绝和最小及最大内部步长。输出间隔固定，`--max-internal-step-s 5e-9` 只限制内部步长。
+
 默认只计算输入缓升的首个 1 µs，电压源从 0 V 升至 50 mV。用 `--ramp` 可复验前 60 µs，输入升至 3 V。两种模式实跑均返回 `RAMP_ONLY`，分别核验了 11 和 6,001 个采样时刻及输入斜率，未覆盖完整启动或负载阶跃。完整模式的 `PREFLIGHT_ONLY` 表示已核对 80,001 个时间点的计算计划。只有完整求解且通过上文工况检查的报告才可标注 `PASS`。超时、积分错误、超限分别记录为 `TIMEOUT`、`SOLVER_ERROR`、`FAIL` 并以非零状态结束。
 
-本次原生完整工况返回 `SOLVER_ERROR`。约 68.109 µs 时牛顿迭代仍未收敛，继续缩步已无法在当前浮点时间与下一时刻之间表示半步。没有得到完整的 800 µs 原生波形。完整启动、稳压与负载阶跃的原厂模型数据仍只来自外部对照。
+## R30 / M26 原生实跑
+
+早期的 TR-BDF2 路径曾在约 68.109 µs 处无法继续缩步。下列结果使用 [Gear](gear.md)。测试从 PCBCraft 的 `typical-c40256` 修订 1 实例化五个器件，接入同一份本地原版 TI 子电路。标称与加密请求各有 660 个矩阵未知量，工程模式为 663 个。每次均输出 80,001 个时刻和五路探针。三次完整计算均通过既定判据，标称、加密和 ngspice 之间的三组交叉检查也通过。
+
+| 运行条件 | 首次到达 2.97 V | 450–500 µs 均压 | 570–620 µs 均压 | 750–800 µs 均压 | 电感峰值电流 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| CircuitCraft 标称外围 | 248.439 µs | 3.299512 V | 3.299162 V | 3.299333 V | 904.34 mA |
+| CircuitCraft 标称外围，内部步长上限 5 ns | 248.437 µs | 3.299513 V | 3.299162 V | 3.299333 V | 899.00 mA |
+| ngspice 47 标称外围 | 248.385 µs | 3.299515 V | 3.299162 V | 3.299336 V | 895.15 mA |
+| CircuitCraft 工程外围，含电感 62 mΩ 典型直流电阻 | 250.160 µs | 3.299568 V | 3.299404 V | 3.299264 V | 895.37 mA |
+
+标称运行接受 2,155,851 个内部步，牛顿未收敛重试 4,362 次，阈值切分 350,185 次。减载时最高 3.303611 V，恢复负载时最低 3.295145 V。三段电流平衡残差最大绝对值为 7.76 µA 以内。与外部参考相比，三个窗口平均电压最大绝对差约 3.11 µV，启动时间相对差约 0.022%，阶跃极值最大绝对差约 0.083 mV。5 ns 加密后与标称结果的窗口均压最大差约 0.34 µV。电感峰值在两次原生运行之间相差 5.35 mA，标称与外部参考相差 9.19 mA。判断限流和饱和裕量还需更密的输出网格、适用的偏置模型与测量数据。
+
+工程模式将 L1 换为自编两端串联 RL 模型，C1、C2 和 R1 明确回退为标称值。该工况只检查各自的运行判据，不和理想外围强行对齐。本次验证限于给定芯片、模型摘要、温度、接法与负载，不涵盖开关环路寄生、量产偏差或硬件签核。
+
+## 同工况自动对照
+
+[对照脚本](../tools/compare_tps62162.py)接受原生完整摘要，或从 PCBCraft 多探针报告重新积分。先在同一套本地库和原件下运行前文的外部参考及原生完整试验，再用 5 ns 内部步长上限复算。两次均保留 10 ns 输出网格。以下命令在 CircuitCraft 根目录执行。
+
+```sh
+python3 -B tools/check_tps62162_native.py --library "$library_root" --sdk "$sdk" \
+  --ti-model "$ti_model" --bin target/release/circuitcraft --full \
+  --max-internal-step-s 5e-9 > "$out/fine.json"
+python3 -B tools/compare_tps62162.py --library "$library_root" --sdk "$sdk" \
+  --ti-model "$ti_model" --external "$out/startup.json" \
+  --native "$out/native.json" --fine "$out/fine.json" > "$out/compare.json"
+```
+
+PCBCraft 的 `tools/check_tps62162_native.py --run` 可从本机应用模板生成标称模式的 `solved.json`。再分别追加 `--max-internal-step-s 5e-9` 和 `--engineering` 独立运行，保存到不同的私有目录。将三个目录分别填入 `nominal_dir`、`fine_dir` 和 `rl_dir`。这里的库需带有已复核的 TI 模型映射，工程模式还应提供自编串联 RL 正文。对照脚本读取本地文件，不输出器件模型正文或工程网表。
+
+```sh
+python3 -B tools/compare_tps62162.py --library "$library_root" --sdk "$sdk" \
+  --ti-model "$ti_model" --external "$out/startup.json" \
+  --solved "$nominal_dir/solved.json" --fine "$fine_dir/solved.json" \
+  --engineering "$rl_dir/solved.json" > "$out/schematic-compare.json"
+```
+
+- 标称模式允许用 `--preflight preflight.json --trace raw.json` 替代 `--solved`。若加密结果是原生 `trace` 的原始输出，则用 `--fine raw-fine.json --fine-request request-fine.json`。请求文件须为当时的原始字节，含本地模型，应留在工程和版本库之外。
+- 对照工具核对应用和器件库版本、厂商文件摘要、端口、工况、探针、时间网格、Gear 诊断和请求身份。原生摘要模式复用生产脚本的指标，PCBCraft 模式从五路记录按统一测量窗口重算。外部参考采用已保存的摘要。文件摘要用于核对输入身份，来源须可信。
+- 在各自通过原有判据的基础上，标称与加密结果均与 ngspice 参考对照，另比较两次原生结果。三个稳态窗口均压的绝对差各不超过 10 mV，90% 启动时间相对差不超过 5%，两次负载变化的最高及最低输出电压绝对差各不超过 20 mV。全程峰值和电感电流峰值差另列。不同积分器的开关相位不要求逐点重合。
+- `--engineering` 的电感含串联 DCR，单独按原有判据核算。可只传 `--solved "$rl_dir/solved.json"` 和三项本地输入来检查这组波形。禁止将其作为理想外围外部对照。单独核算通过只代表该工况，完整验收须同时核对 `status=PASS` 和 `external_and_step_checks_complete=true`。预检、短时记录及输入不匹配均不能作为完整验收。
 
 [通用 PI 控制器示例](power.md)用同一标称外围和激励运行 800 µs，可验证 CircuitCraft 的原生闭环仿真。控制律并非厂商模型，不应使用该结果对特定芯片签核。

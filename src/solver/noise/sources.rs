@@ -111,7 +111,12 @@ impl Solver<'_> {
                     add((plus, 0), "plus_current", model.input_noise.powi(2), 0.);
                     add((minus, 0), "minus_current", model.input_noise.powi(2), 0.);
                 }
-                Kind::V(_) | Kind::I(_) | Kind::E { .. } | Kind::L(_) | Kind::C(_) => {}
+                Kind::V(_)
+                | Kind::I(_)
+                | Kind::E { .. }
+                | Kind::L(_)
+                | Kind::Saturable(_)
+                | Kind::C(_) => {}
             }
         }
         Ok(sources)

@@ -2,7 +2,10 @@
 //! ground), branch currents and op amp states. Report current entering pin 1.
 mod channel;
 mod charge;
+mod continuation;
 mod devices;
+mod gear;
+use continuation::BiasAssist;
 mod junction;
 mod lines;
 pub(crate) mod noise;
@@ -23,12 +26,14 @@ pub(crate) struct Solver<'a> {
     pub circuit: &'a Circuit,
     pub matrix: MatrixInfo,
     cache: Cache,
+    reuse: crate::matrix::Reuse,
     labels: Vec<String>,
     // First public branch unknown per element. Used for devices with a
     // branch equation in stamping, terminal currents and noise injections.
     branches: Vec<usize>,
     has_sine: bool,
     lines: Vec<lines::Line>,
+    cores: Vec<(crate::circuit::Core, usize)>,
     behaviors: Vec<&'a Element>,
     nonlinear: Vec<&'a Element>,
     amps: Vec<(&'a Element, usize)>,
@@ -93,6 +98,12 @@ pub(crate) enum Mode<'a> {
 const GAMMA: f64 = 2.0 - std::f64::consts::SQRT_2;
 #[derive(Clone, Copy)]
 pub(crate) enum History<'a> {
+    Gear {
+        step: f64,
+        previous: &'a [C],
+        older: &'a [C],
+        ratio: f64,
+    },
     Euler {
         step: f64,
         previous: &'a [C],
@@ -138,6 +149,22 @@ impl Mode<'_> {
     fn companion(self, k: f64, state: impl Fn(&[C]) -> C, conjugate: impl Fn(&[C]) -> C) -> (C, C) {
         match self {
             Self::Ac(f, _) => (C::new(0.0, TAU * f * k), C::ZERO),
+            Self::Time(
+                _,
+                History::Gear {
+                    step,
+                    previous,
+                    older,
+                    ratio: r,
+                },
+            ) => {
+                let a = (1. + 2. * r) / (1. + r);
+                let b = r * r / (1. + r);
+                (
+                    C::from(k / step * a),
+                    (k / step) * (b * (state(older) - state(previous)) - a * state(previous)),
+                )
+            }
             Self::Time(_, History::Euler { step, previous }) => {
                 (C::from(k / step), -(k / step) * state(previous))
             }
@@ -190,6 +217,7 @@ impl<'a> Solver<'a> {
         let mut labels: Vec<_> = circuit.nodes.iter().map(|n| format!("V({n})")).collect();
         let mut nonlinear = Vec::new();
         let mut lines = Vec::new();
+        let mut cores = Vec::new();
         let mut behaviors = Vec::new();
         let mut amps = Vec::new();
         let mut capacitors = Vec::new();
@@ -229,7 +257,11 @@ impl<'a> Solver<'a> {
                 | Kind::E { .. }
                 | Kind::V(_)
                 | Kind::C(_)
+                | Kind::Saturable(_)
                 | Kind::L(_) => {
+                    if let Kind::Saturable(core) = e.kind {
+                        cores.push((core, labels.len()));
+                    }
                     if let Kind::C(farads) = e.kind {
                         capacitors.push(Capacitor {
                             linear_drive: drives.get(&(e.p, e.n)).copied(),
@@ -279,6 +311,7 @@ impl<'a> Solver<'a> {
             circuit,
             matrix: MatrixInfo::resolve(labels.len(), backend)?,
             cache: Cache::default(),
+            reuse: Default::default(),
             labels,
             branches,
             has_sine: circuit
@@ -286,6 +319,7 @@ impl<'a> Solver<'a> {
                 .iter()
                 .any(|e| matches!(&e.kind, Kind::V(s)|Kind::I(s) if s.sine.is_some())),
             lines,
+            cores,
             behaviors,
             nonlinear,
             amps,
@@ -303,7 +337,10 @@ impl<'a> Solver<'a> {
     }
 
     pub fn needs_ac_bias(&self) -> bool {
-        !self.nonlinear.is_empty() || !self.amps.is_empty() || !self.behaviors.is_empty()
+        !self.cores.is_empty()
+            || !self.nonlinear.is_empty()
+            || !self.amps.is_empty()
+            || !self.behaviors.is_empty()
     }
 
     pub fn check_returns(&self, ac: bool) -> Result<(), String> {
@@ -320,10 +357,15 @@ impl<'a> Solver<'a> {
         guess: &[C],
         first: bool,
         seed_conductance: bool,
+        assist: BiasAssist,
     ) -> Result<Vec<C>, String> {
-        let mut a = Matrix::new(self.matrix);
-        self.stamp(&mut a, mode, guess, first, seed_conductance)?;
-        a.solve(&self.labels, &self.cache)
+        let mut a = if matches!(mode, Mode::Time(_, History::Gear { .. })) {
+            Matrix::transient(self.matrix)
+        } else {
+            Matrix::new(self.matrix)
+        };
+        self.stamp(&mut a, mode, guess, first, seed_conductance, assist)?;
+        a.refactor(&self.labels, &self.cache, &self.reuse)
     }
 
     fn stamp(
@@ -333,7 +375,13 @@ impl<'a> Solver<'a> {
         guess: &[C],
         first: bool,
         seed_conductance: bool,
+        assist: BiasAssist,
     ) -> Result<(), String> {
+        if assist.gmin > 0. {
+            for k in 1..self.circuit.nodes.len() {
+                a.add(k, k, assist.gmin);
+            }
+        }
         for line in &self.lines {
             line.stamp(a, mode)?;
         }
@@ -377,7 +425,7 @@ impl<'a> Solver<'a> {
                     a.add(n, *minus, *gain);
                     continue;
                 }
-                Kind::I(s) => (0.0, mode.source(&e.name, s)),
+                Kind::I(s) => (0.0, mode.source(&e.name, s) * assist.scale),
                 Kind::C(_) => continue, // Stamped with internal branches below.
                 Kind::S { .. } | Kind::D(_) | Kind::Q { .. } | Kind::M { .. } => {
                     let (main, extra) = e
@@ -445,11 +493,28 @@ impl<'a> Solver<'a> {
                             a.add(k, self.branches[*index], -*gain);
                             (C::ONE, C::ZERO, C::ZERO)
                         }
-                        Kind::V(s) => (C::ONE, C::ZERO, mode.source(&e.name, s)),
+                        Kind::V(s) => (C::ONE, C::ZERO, mode.source(&e.name, s) * assist.scale),
                         Kind::E { plus, minus, gain } => {
                             a.add(k, *plus, -gain);
                             a.add(k, *minus, *gain);
                             (C::ONE, C::ZERO, C::ZERO)
+                        }
+                        Kind::Saturable(core) => {
+                            // V = d Phi(I) / dt. History uses the actual flux,
+                            // including its nonlinear offset, at every stage.
+                            let (rate, history) = mode.companion(
+                                1.,
+                                |x| C::from(core.flux(x[k].re)),
+                                |x| e.voltage(x),
+                            );
+                            let i = guess[k].re;
+                            let l = core.incremental(i);
+                            let rhs = if matches!(mode, Mode::Ac(..)) {
+                                C::ZERO
+                            } else {
+                                history + rate * (core.flux(i) - l * i)
+                            };
+                            (C::ONE, -rate * l, rhs)
                         }
                         Kind::L(l) => {
                             let (rate, history) = mode.companion(*l, |x| x[k], |x| e.voltage(x));
@@ -485,15 +550,55 @@ impl<'a> Solver<'a> {
 
     pub fn solve(&self, mode: Mode<'_>, seed: &[C]) -> Result<Vec<C>, String> {
         if let Mode::Ac(_, bias) = mode {
-            return self.linearize(mode, bias, false, false);
+            return self.linearize(mode, bias, false, false, BiasAssist::OFF);
         }
         if !self.needs_ac_bias() {
-            return self.linearize(mode, seed, false, false);
+            return self.linearize(mode, seed, false, false, BiasAssist::OFF);
         }
+        match self.newton(mode, seed, BiasAssist::OFF) {
+            Err(e)
+                if matches!(mode, Mode::Bias | Mode::Dc(..))
+                    && (e.starts_with("Newton iteration")
+                        || e.contains("singular or ill-conditioned")
+                        || e.contains("exponential overflow")) =>
+            {
+                self.continue_bias(mode, seed)
+                    .map_err(|why| format!("{e}; continuation failed: {why}"))
+            }
+            answer => answer,
+        }
+    }
+
+    fn newton(&self, mode: Mode<'_>, seed: &[C], assist: BiasAssist) -> Result<Vec<C>, String> {
+        self.iterate(mode, seed, assist, None)
+    }
+
+    fn iterate(
+        &self,
+        mode: Mode<'_>,
+        seed: &[C],
+        assist: BiasAssist,
+        mut log: Option<&mut Vec<String>>,
+    ) -> Result<Vec<C>, String> {
         let mut x = seed.to_vec();
         let mut allow_seed = true;
-        for step in 0..MAX_ITERATIONS {
-            let (next, seeded) = match self.linearize(mode, &x, step == 0, false) {
+        let gear = matches!(mode, Mode::Time(_, History::Gear { .. }));
+        let tolerance = |k: usize, a: f64, b: f64| {
+            let scale = a.abs().max(b.abs());
+            if gear {
+                (if k < self.circuit.nodes.len() {
+                    1e-7
+                } else {
+                    1e-10
+                }) + 1e-5 * scale
+            } else {
+                1e-12 + 1e-9 * scale
+            }
+        };
+        let mut worst = String::new();
+        let limit = if gear { 18 } else { MAX_ITERATIONS };
+        for step in 0..limit {
+            let (next, seeded) = match self.linearize(mode, &x, step == 0, false, assist) {
                 Ok(next) => (next, false),
                 Err(_)
                     if allow_seed
@@ -504,11 +609,11 @@ impl<'a> Solver<'a> {
                 {
                     // The temporary shunt may imply huge forward junction
                     // voltages. Apply the normal limiter to that guess too.
-                    (self.linearize(mode, &x, true, true)?, true)
+                    (self.linearize(mode, &x, true, true, assist)?, true)
                 }
                 Err(e) => return Err(e),
             };
-            let damping = self
+            let mut damping = self
                 .nonlinear
                 .iter()
                 .map(|e| e.damping(&x, &next))
@@ -522,7 +627,8 @@ impl<'a> Solver<'a> {
                 && next
                     .iter()
                     .zip(&x)
-                    .all(|(b, a)| (b.re - a.re).abs() <= 1e-12 + 1e-9 * b.re.abs().max(a.re.abs()))
+                    .enumerate()
+                    .all(|(k, (b, a))| (b.re - a.re).abs() <= tolerance(k, a.re, b.re))
             {
                 // Check the true nonlinear current against the tangent just solved.
                 let mut converged = true;
@@ -535,6 +641,14 @@ impl<'a> Solver<'a> {
                     }
                 }
                 if let Mode::Time(_, history) = mode {
+                    for &(core, k) in &self.cores {
+                        let (a, b) = (x[k].re, next[k].re);
+                        let error = core.flux(b) - core.flux(a) - core.incremental(a) * (b - a);
+                        let (rate, _) = mode.companion(1., |_| C::ZERO, |_| C::ZERO);
+                        let roundoff =
+                            16. * f64::EPSILON * (core.flux(b).abs() + core.flux(a).abs());
+                        converged &= (error.abs() - roundoff) * rate.re <= 1e-10;
+                    }
                     for charge in &self.charges {
                         converged &= charge.consistent(history, &x, &next)?;
                     }
@@ -575,12 +689,51 @@ impl<'a> Solver<'a> {
                     return Ok(next);
                 }
             }
+            if step + 1 == limit || log.is_some() {
+                let (index, ratio) = next
+                    .iter()
+                    .zip(&x)
+                    .enumerate()
+                    .map(|(i, (a, b))| (i, (a.re - b.re).abs() / tolerance(i, a.re, b.re)))
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .unwrap();
+                worst = format!(
+                    "{} from {:.7e} to {:.7e}, scaled update {ratio:.2e}, damping {damping:.3e}",
+                    self.labels[index], x[index].re, next[index].re
+                );
+                if let Some((error, name)) = self
+                    .behaviors
+                    .iter()
+                    .filter_map(|e| {
+                        let Kind::Behavior { expr, .. } = &e.kind else {
+                            return None;
+                        };
+                        let (v, g) = expr.eval(&x).ok()?;
+                        let diff = expr.eval(&next).ok()?.0
+                            - v
+                            - g.iter().map(|&(i, g)| g * (next[i] - x[i]).re).sum::<f64>();
+                        Some((diff.abs(), &e.name))
+                    })
+                    .max_by(|a, b| a.0.total_cmp(&b.0))
+                    && error > 1e-12
+                {
+                    worst.push_str(&format!(", behavior {name} residual {error:.3e}"));
+                }
+                if let Some(rows) = log.as_mut() {
+                    rows.push(format!("#{} {worst}", step + 1));
+                }
+            }
+            // Only backtrack stalled iterations. Recheck the original
+            // equations on the next Newton pass, including hard IF arms.
+            if !seeded && step >= 6 && step + 1 < limit && !gear {
+                damping = self.backtrack(mode, &x, &next, assist, damping);
+            }
             for (a, b) in x.iter_mut().zip(next) {
                 *a = *a * (1.0 - damping) + b * damping;
             }
         }
         Err(format!(
-            "Newton iteration did not converge in {MAX_ITERATIONS} steps"
+            "Newton iteration did not converge in {limit} steps, {worst}"
         ))
     }
 

@@ -1,6 +1,8 @@
 //! Solver choice is local to the request. Both backends consume the same
 //! MNA stamps and fix ground independently of element order.
 mod dense;
+mod real;
+pub(crate) use real::Reuse;
 mod sparse;
 
 use dense::Dense;
@@ -54,6 +56,7 @@ impl MatrixInfo {
 enum Storage {
     Dense(Dense),
     Sparse(Sparse),
+    Real(real::Real),
 }
 
 pub(crate) struct Matrix {
@@ -63,6 +66,28 @@ pub(crate) struct Matrix {
 }
 
 impl Matrix {
+    pub fn transient(info: MatrixInfo) -> Self {
+        if info.backend != Backend::Sparse {
+            return Self::new(info);
+        }
+        Self {
+            storage: Storage::Real(real::Real::new(info.unknowns)),
+            n: info.unknowns,
+            transposed: false,
+        }
+    }
+    pub fn refactor(
+        self,
+        labels: &[String],
+        cache: &Cache,
+        reuse: &Reuse,
+    ) -> Result<Vec<C>, String> {
+        if let Storage::Real(r) = self.storage {
+            r.solve(labels, cache, reuse)
+        } else {
+            self.solve(labels, cache)
+        }
+    }
     pub fn new(info: MatrixInfo) -> Self {
         let n = info.unknowns;
         let storage = match info.backend {
@@ -101,6 +126,7 @@ impl Matrix {
         };
         match &mut self.storage {
             Storage::Dense(d) => d.add(row, col, value),
+            Storage::Real(s) => s.add(row, col, value.into()),
             Storage::Sparse(s) => s.add(row, col, value.into()),
         }
     }
@@ -109,9 +135,20 @@ impl Matrix {
         self.add(row, self.n, value);
     }
 
+    /// Infinity norm of the unscaled physical residual, for choosing
+    /// a Newton step only. Acceptance uses the full component checks.
+    pub fn defect(&self, x: &[C]) -> f64 {
+        match &self.storage {
+            Storage::Dense(a) => a.defect(x),
+            Storage::Sparse(a) => a.defect(x),
+            Storage::Real(_) => unreachable!(),
+        }
+    }
+
     pub fn solve(self, labels: &[String], cache: &Cache) -> Result<Vec<C>, String> {
         match self.storage {
             Storage::Dense(d) => d.solve(labels),
+            Storage::Real(_) => unreachable!(),
             Storage::Sparse(s) => s.solve(labels, cache),
         }
     }
