@@ -88,6 +88,19 @@ const Results = (() => {
           }),
     );
   }
+  // Trace stores its provenance in its check, and study embeds the nominal result.
+  function verify(command, answer, result) {
+    const sig = command === 'trace' ? result.check : result;
+    const version = command === 'study' ? result.nominal?.version : sig?.version;
+    const kind = command === 'solve' ? 'result' : command;
+    return (
+      result.format === 'circuitcraft.' + kind + '/1' &&
+      !!answer.version &&
+      version === answer.version &&
+      /^[a-f0-9]{64}$/.test(answer.digest) &&
+      sig?.input_sha256 === answer.digest
+    );
+  }
   function views(d) {
     const m = metric;
     switch (d.format) {
@@ -432,5 +445,5 @@ const Results = (() => {
     });
     return rows.map((a) => a.join(',')).join('\r\n') + '\r\n';
   }
-  return { labels, comparable, views, value, csv, guess, level, diagnostic };
+  return { verify, labels, comparable, views, value, csv, guess, level, diagnostic };
 })();

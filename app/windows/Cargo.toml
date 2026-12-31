@@ -1,0 +1,17 @@
+[package]
+name = "circuitcraft-desktop"
+version = "0.6.0"
+edition = "2024"
+rust-version = "1.88"
+license = "GPL-3.0-only"
+publish = false
+
+[dependencies]
+serde_json = { version="1",features=["float_roundtrip"] }
+sha2 = "0.10"
+tempfile = "3"
+
+[target.'cfg(windows)'.dependencies]
+tao = { version = "=0.35.3", default-features = false, features = ["rwh_06"] }
+wry = { version = "=0.55.1", default-features = false, features = ["protocol"] }
+rfd = { version = "=0.15.4", default-features = false }

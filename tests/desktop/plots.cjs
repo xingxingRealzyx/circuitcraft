@@ -89,3 +89,19 @@ test('gaps in retained digital ticks must not be drawn as held levels', () => {
   assert(!b.decimated);
   assert.equal(a.metrics.at(-2)[2], '2 / 3');
 });
+
+test('only the exact command, version and input may populate waveforms', () => {
+  const digest = 'ab'.repeat(32);
+  const answer = { version: '0.6.0', digest };
+  const sig = { version: answer.version, input_sha256: digest };
+  for (const [command, record] of [
+    ['solve', { format: 'circuitcraft.result/1', ...sig }],
+    ['trace', { format: 'circuitcraft.trace/1', check: sig }],
+    ['study', { format: 'circuitcraft.study/1', input_sha256: digest, nominal: sig }],
+  ]) {
+    assert.equal(Results.verify(command, answer, record), true);
+    assert.equal(Results.verify(command, { ...answer, version: '0.5.0' }, record), false);
+    assert.equal(Results.verify(command, { ...answer, digest: 'c'.repeat(64) }, record), false);
+    assert.equal(Results.verify(command, answer, { ...record, format: 'other' }), false);
+  }
+});

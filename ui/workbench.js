@@ -47,7 +47,10 @@ let savedTime = null;
 const diagnostic = (s) => Results.diagnostic(s, prefs.language === 'en');
 
 const plot = new WavePlot($('graph'), readout);
-const post = (p) => window.webkit.messageHandlers.circuit.postMessage(p);
+const post = (p) => {
+  if (window.ipc) window.ipc.postMessage(JSON.stringify(p));
+  else window.webkit.messageHandlers.circuit.postMessage(p);
+};
 function host(action, args = {}) {
   return new Promise((resolve, reject) => {
     const id = ++seq;
@@ -129,7 +132,9 @@ function refresh() {
     running: t('正在计算…', 'Running…'),
     failed: t('无法计算', 'Calculation failed'),
     cancelled: t('已取消', 'Cancelled'),
-    ready: snapshot ? t('原理图只读快照', 'Read-only schematic') : t('本地求解', 'Local solver'),
+    ready: snapshot
+      ? t('原理图只读快照', 'Read-only schematic')
+      : t('本地求解', 'Local solver') + '  ·  ' + report?.solverVersion + t('  ·  协议 1', '  ·  v1'),
   };
   notice(notes[mode], mode === 'failed');
   if (!ready) {
@@ -421,13 +426,19 @@ async function run(fft = null) {
   }
   state('running');
   try {
+    const command = fft ? 'spectrum' : $('mode').value;
     const answer = await host('run', {
       text: fft || $('code').value,
       matrix: $('matrix').value,
-      name: fft ? 'spectrum' : $('mode').value,
+      name: command,
     });
     if (job.cancelled) throw Error(t('已取消', 'Cancelled'));
     const data = JSON.parse(answer.text);
+    if (!Results.verify(command, answer, data))
+      throw Error(
+        t('结果与当前输入或求解器不符，请重新计算。', 'Mismatched input or solver. Run again.'),
+      );
+    data.solverVersion = answer.version;
     current = null;
     if (fft) {
       overlay = Results.views(data)[0];

@@ -1,5 +1,7 @@
 # CircuitCraft · macOS installation / macOS 安装
 
+[Internal desktop testing / 独立桌面内测](docs/desktop-delivery.md) · [Quick start / 安装与切换](release/QUICKSTART.md)
+
 **Apple silicon · macOS 13+** · [Releases](https://github.com/xingxingRealzyx/circuitcraft/releases) · [Build from source](https://github.com/xingxingRealzyx/circuitcraft/blob/main/README.en.md) · [源码构建](https://github.com/xingxingRealzyx/circuitcraft/blob/main/README.md)
 
 Use the public preview for Apple silicon Macs. Windows and Intel Mac installers are not included in this release. If the assets below are unavailable, follow the source build guide.

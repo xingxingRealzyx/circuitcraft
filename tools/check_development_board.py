@@ -8,6 +8,7 @@ import json
 import math
 from pathlib import Path
 
+from board_coverage import exercise, inventory_row
 from check_library_passives import read, require, run, unique
 from power_run import PIN, bindings, save
 
@@ -16,6 +17,7 @@ from power_run import PIN, bindings, save
 SHEET = "6766a431084b94de19e752e2bc0a872847432a1a6e6f06712b58a4e72e5ff834"
 CATALOG = "edfa31cb1bee8da1a9ae6ad15281a130649d437f8df2470762dda7f76ef1fc30"
 ENDPOINTS = {
+    "BUCK_SW": "L1.1 U5.1 U5.2 U5.3", "HP_SW": "L2.1 U6.3",
     "RESET": "C3.1 J4.3 J6.5 R3.1 SW1.1 U1.103",
     "C6_EN": "C55.1 R16.1 U1.98 U2.4",
     "CC1": "J1.A5 R8.1",
@@ -26,6 +28,7 @@ ENDPOINTS = {
 RAILS = {"3V3": "R3.2 R16.2 R12.1", "GND": "C3.2 C55.2 R13.2 R15.2 R8.2 R9.2 SW1.2",
          "HP_CORE": "C52.1 R14.1"}
 INPUTS = {"U1.103": "CHIP_PU", "U1.98": "GPIO54", "U2.4": "CHIP_PU",
+          "U5.1": "SW", "U5.2": "SW", "U5.3": "SW", "U6.3": "SW",
           "U5.5": "FB", "U1.78": "FB_DCDC", "U6.5": "FB"}
 TESTPOINTS = dict(zip(("TP"+str(n) for n in range(1, 9)),
                       "C6_TX C6_RX C6_BOOT C6_EN 3V3 GND P4_TX P4_RX".split()))
@@ -98,7 +101,7 @@ def selection(links, parts, fitted, nominal):
     return values
 
 
-def extract(board, library, sdk):
+def extract(board, library, sdk, inventory=None):
     _, inspect = bindings(library, sdk)
     catalog, digest = read(library, "release/catalog.json", 96)
     require(digest == CATALOG, "unexpected R30 catalog")
@@ -139,6 +142,8 @@ def extract(board, library, sdk):
                 and fp.get("dnp", False) == dnp and row["装配"] == ("DNP" if dnp else "实装")
                 and unique([(p["number"], p["name"]) for p in sym["pins"]]) == part["pin_names"]
                 and part["pin_names"].keys() == part["pin_pads"].keys(), "part mismatch "+ref)
+        if inventory is not None:
+            inventory[ref] = inventory_row(part, result, not dnp, key)
         if not dnp:
             fitted.add(ref)
     links, stats = topology(pcb, symbols, footprints, parts)
@@ -227,21 +232,37 @@ def main():
     for root in (board.parent, library, Path(__file__).resolve().parents[1]):
         require(root != out and root not in out.parents, "use a private directory outside the repositories")
     out.mkdir(mode=0o700, parents=True, exist_ok=False)
-    links, values, info = extract(board, library, args.sdk.resolve())
+    report = check(board, library, args.sdk.resolve(), args.bin.resolve(), args.matrix, out)
+    print(json.dumps(report, ensure_ascii=False, allow_nan=False))
+
+
+def check(board, library, sdk, binary, matrix, out):
+    inventory = {}
+    links, values, info = extract(board, library, sdk, inventory)
 
     def execute(name, mode, text):
         (out/(name+(".cir" if mode == "solve" else ".json"))).write_text(text, encoding="utf-8")
-        data = json.loads(run([args.bin.resolve(), mode, "--matrix", args.matrix, "-"], text),
+        data = json.loads(run([binary, mode, "--matrix", matrix, "-"], text),
                           object_pairs_hook=unique)
-        require(data["input_sha256"] == sha256(text.encode()).hexdigest(), "wrong solver input")
+        require(data["input_sha256"] == sha256(text.encode()).hexdigest()
+                and data["matrix"]["backend"] in (("dense", "sparse") if matrix == "auto" else (matrix,)),
+                "wrong solver input or matrix backend")
         save(out/(name+"-result.json"), data)
         return data
 
     results = simulate(links, values, execute)
-    report = dict(source=info, matrix=args.matrix, measurements=results,
-                  scope="Passive networks only. Assumed sources, high-Z inputs and illustrative tolerances.")
+    coverage = exercise(links, inventory, TESTPOINTS, execute)
+    require(coverage["scopes"] == dict(C=68, R=37, L=5, jumper=18, dnp=16, not_simulated=21)
+            and len(coverage["banks"]) == 6 and len(coverage["touched_nets"]) == 75
+            and len(coverage["other_nets"]) == 54, "changed Rev A passive coverage")
+    save(out/"coverage.json", dict(inventory=inventory, **coverage))
+    report = dict(coverage={k: coverage[k] for k in ("scopes", "not_simulated", "fitted_reviewed_spice")},
+                  touched_nets=len(coverage["touched_nets"]), bank_count=len(coverage["banks"]),
+                  filters=coverage["filters"], source=info, matrix=matrix, measurements=results,
+                  scope="Nominal passive fixtures only. Assumed sources, loads and tolerances.",
+                  production_qualified=False)
     save(out/"summary.json", report)
-    print(json.dumps(report, ensure_ascii=False, allow_nan=False))
+    return report
 
 
 if __name__ == "__main__":

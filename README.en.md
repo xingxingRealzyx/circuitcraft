@@ -10,6 +10,10 @@ The development CLI supports [RV32 and 74HC functional simulation](docs/digital.
 
 On a Mac with the command line developer tools and Rust installed, run `bash app/build.sh` followed by `open target/desktop/CircuitCraft.app`. This [local development build](docs/desktop.md) bundles the solver and 16 examples. Inspect waveforms with two cursors, measure spectra, compare runs and view [long mixed-signal captures](docs/mixed.md). A matching PCBCraft build can open a read-only probe snapshot and receive a selected probe back. The desktop app is separate from the 0.6.0 preview archive.
 
+## Desktop preview verification
+
+The [internal desktop build](docs/desktop-delivery.md) checks the bundled solver with `--capabilities` and binds reports to the input hash. The [quick start](release/QUICKSTART.md) covers offline checks, isolated installation and rollback. Apple silicon has been tested locally. The Windows x64 workbench has been cross-compiled and still needs native WebView2 and installation testing.
+
 ## Development CLI
 
 Build the current source for the commands below. The released 0.6.0 preview and desktop integration have separate feature sets.

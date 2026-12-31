@@ -3,7 +3,7 @@ use circuitcraft::{Backend, study};
 use std::io::{self, Read, Write};
 use std::process::ExitCode;
 
-const USAGE: &str = "Usage: circuitcraft <solve|check> [--matrix auto|dense|sparse] <file.cir|->\n       circuitcraft <trace|check-trace|study|check-study|mixed|check-mixed|spectrum|stability|periodic> [--matrix auto|dense|sparse] <request.json|->\n       circuitcraft rv32 <project.json>\nWrites a result or validation JSON report to stdout.";
+const USAGE: &str = "Usage: circuitcraft --capabilities | --version\n       circuitcraft <solve|check> [--matrix auto|dense|sparse] <file.cir|->\n       circuitcraft <trace|check-trace|study|check-study|mixed|check-mixed|spectrum|stability|periodic> [--matrix auto|dense|sparse] <request.json|->\n       circuitcraft rv32 <project.json>\nWrites a result or validation JSON report to stdout.";
 
 fn run() -> Result<(), String> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
@@ -11,6 +11,10 @@ fn run() -> Result<(), String> {
         [v] if v == "--version" || v == "-V" => {
             println!("circuitcraft {}", env!("CARGO_PKG_VERSION"));
             return Ok(());
+        }
+        [v] if v == "--capabilities" => {
+            let mut stdout = io::stdout().lock();
+            return writeln!(stdout, "{}", circuitcraft::capabilities()).map_err(|e| e.to_string());
         }
         [h] if h == "--help" || h == "-h" => {
             println!("{USAGE}");

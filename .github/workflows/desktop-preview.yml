@@ -1,0 +1,74 @@
+name: Desktop preview verification
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'src/**'
+      - 'ui/**'
+      - 'release/**'
+      - 'tests/**'
+      - 'examples/**'
+      - 'tools/check_preview.py'
+      - 'Cargo.*'
+      - '.github/workflows/desktop-preview.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            platform: macos-arm64
+          - os: windows-2025
+            platform: windows-x86_64
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    env:
+      PYTHONUTF8: '1'
+      PREVIEW: 0.6.0-preview.4
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install build toolchain
+        run: |
+          rustup toolchain install 1.92.0 --profile minimal
+          rustup default 1.92.0
+      - name: Build the workbench and exercise WebKit
+        if: runner.os == 'macOS'
+        run: |
+          bash app/build.sh
+          python3 -B tests/desktop/run.py --out "$RUNNER_TEMP/shots"
+      - name: Compile the native Windows host and exercise the solver
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:CARGO_TARGET_DIR = "$PWD\target"
+          cargo build --release --locked
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:CRAFT_SOLVER_TEST = "$PWD\target\release\circuitcraft.exe"
+          cargo test --locked --manifest-path app/windows/Cargo.toml
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cargo build --locked --release --manifest-path app/windows/Cargo.toml
+      - name: Package, verify the archive, and rehearse installation and rollback
+        shell: bash
+        run: |
+          set -eu
+          python=python3
+          if [[ "$RUNNER_OS" == "Windows" ]]; then python=python; fi
+          platform=${{ matrix.platform }}
+          "$python" -B release/preview.py --platform "$platform" --version "$PREVIEW" --output target/preview
+          name="CircuitCraft-$PREVIEW-$platform"
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            ditto -x -k "target/preview/$name.zip" target/unpacked
+          else
+            "$python" -m zipfile -e "target/preview/$name.zip" target/unpacked
+          fi
+          export CIRCUITCRAFT_TEST_PREVIEW="$("$python" -c 'import os,sys;print(os.path.abspath(sys.argv[1]))' "target/unpacked/$name" | tr -d '\r')"
+          "$python" -B -m unittest discover -s tests -p 'test*preview.py' -v
+          "$python" -B tools/check_preview.py --root "$CIRCUITCRAFT_TEST_PREVIEW" --out target/checks.json

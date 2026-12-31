@@ -62,7 +62,7 @@ target/release/circuitcraft solve examples/orion-reset.cir > target/reset.json
 
 - **P2 开发版。** 增加[半导体模型与换向对照](docs/semiconductor-p2.md)、[模拟前端](docs/analog.md)、[频谱与信号质量](docs/spectrum.md)、[相关容差和最坏组合](docs/study.md)、[多核扫描与长瞬态](docs/power.md)、[稀疏消元优化](docs/matrix.md)及[开发板局部网络回归](docs/board-regression.md)。物理器件的实测校准仍待补充。
 - **P3 开发版。** [稀疏矩阵与规模复测](docs/matrix.md)覆盖 32,768 个未知量。[混合仿真](docs/mixed.md)支持长时反馈、按探针和时间窗口记录以及逐拍周期检查。[macOS 工作台](docs/desktop.md)可独立运行，也可从新版 PCBCraft 打开只读波形并返回定位。
-- **P4 验证分发流程。** 检查独立 CLI 与 PCBCraft 随附求解器的版本兼容性、跨平台安装和升级回退。
+- **P4 内部验证。** [独立桌面包与兼容性](docs/desktop-delivery.md)支持协议发现、输入与结果核对、[离线示例复验](docs/preview-checks.md)和[安装回退](docs/preview-install.md)。macOS 已运行[本机压力测试](docs/stress.md)及 PCBCraft 双向联动。Windows x64 已交叉编译，原生安装、WebView2 和交互仍待实机验证。
 
 ## 更多命令行示例
 

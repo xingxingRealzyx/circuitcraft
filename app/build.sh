@@ -22,20 +22,22 @@ res="$contents/Resources"
 mkdir -p "$contents"/{Helpers,MacOS} "$res"/{ui,examples}
 cp app/Info.plist "$contents/"
 cp "$target/release/circuitcraft" "$contents/Helpers/"
-cp LICENSE THIRD_PARTY_NOTICES.md "$res/"
+expected="$(plutil -extract CFBundleShortVersionString raw "$contents/Info.plist")"
+[[ $("$contents/Helpers/circuitcraft" --version) == "circuitcraft $expected" ]] || {
+    echo "The package version and the bundled CLI differ." >&2; exit 1
+}
+cp LICENSE THIRD_PARTY_NOTICES.md app/probes.json "$res/"
 mkdir "$res/third-party"
 cp third-party/*.txt "$res/third-party/"
 cp ui/*.js ui/*.html ui/*.css "$res/ui/"
-for example in orion-reset.cir audio/preamp.cir analog/{driver,comparator,acquisition,instrumentation}.cir \
-    power/{trace,buck}.json spectrum/{adc-quality,two-tone}.json mixed/{divider,settling}.json \
-    reliability/{matched-divider,hot-switch}.json stability/three-pole.json analog/long-trace.json; do
+while IFS= read -r example; do
     cp "examples/$example" "$res/examples/"
-done
+done < app/examples.txt
 app/compile-swift.sh -swift-version 5 app/Icon.swift -o "$stage/icon"
 "$stage/icon" "$stage/CircuitCraft.iconset"
 iconutil -c icns "$stage/CircuitCraft.iconset" -o "$res/CircuitCraft.icns"
 app/compile-swift.sh -target "$(uname -m)-apple-macosx13.0" "${opts[@]}" -swift-version 5 \
-    app/main.swift app/Appearance.swift app/Solver.swift -o "$contents/MacOS/CircuitCraft"
+    app/main.swift app/Appearance.swift app/Solver.swift app/Compatibility.swift -o "$contents/MacOS/CircuitCraft"
 codesign --force --sign - --identifier com.xingxingrealzyx.circuitcraft.cli "$contents/Helpers/circuitcraft"
 codesign --force --sign - "$bundle"
 codesign --verify --strict --deep "$bundle"
