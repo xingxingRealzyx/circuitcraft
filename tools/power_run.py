@@ -1,0 +1,89 @@
+"""Private offline power experiments. Only fixed, hash-verified models enter a deck."""
+import json
+import math
+from hashlib import sha256
+from pathlib import Path
+from functools import lru_cache
+
+from check_library_passives import read, require, run, unique
+from check_power_tree import APPS_SHA, PIN
+import check_tps62162_native as native
+import check_tps62162_startup as ref
+
+
+def arguments(parser):
+    for option in ("bin", "sdk", "library", "vendor-dir", "out"):
+        parser.add_argument("--"+option, required=True, type=Path)
+    args = parser.parse_args()
+    for k, v in vars(args).items():
+        if isinstance(v, Path):
+            setattr(args, k, v.resolve())
+    for repo in (args.library, Path(__file__).resolve().parents[1]):
+        require(repo != args.out and repo not in args.out.parents, "use a private output outside the repositories")
+    args.out.mkdir(mode=0o700, parents=True, exist_ok=False)
+    return args
+
+
+def bindings(root, sdk):
+    def query(command, *params):
+        row = json.loads(run([sdk, command, root, *params]), object_pairs_hook=unique)
+        require(row["pin"] == PIN, "expected the R30/M26 SDK release")
+        return row
+    query("check")
+    index, digest = read(root, "release/applications.json")
+    require(digest == APPS_SHA and index["format"] == "pcbcraft.applications/1"
+            and index["library_sha256"] == PIN["library_sha256"], "application index mismatch")
+    return index["items"], lru_cache(None)(lambda part: query("inspect", part))
+
+
+def save(path, data):
+    with path.open("x", encoding="utf-8") as f:
+        json.dump(data, f, indent=2, ensure_ascii=False, allow_nan=False)
+        f.write("\n")
+
+
+def validate(check, payload, result, stop_us, step_ns):
+    try:
+        return _validate(check, payload, result, stop_us, step_ns)
+    except (KeyError, TypeError, IndexError, OverflowError) as exc:
+        raise ValueError("malformed power trace") from exc
+
+
+def _validate(check, payload, result, stop_us, step_ns):
+    request = json.loads(payload)
+    require(result["format"] == "circuitcraft.trace/1" and check == result["check"]
+            and check["format"] == "circuitcraft.trace-check/1"
+            and check["input_sha256"] == sha256(payload).hexdigest()
+            and check["netlist_sha256"] == sha256(request["netlist"].encode()).hexdigest()
+            and check["integration"] == "gear" and check["matrix"]["backend"] == "sparse"
+            and check.get("max_internal_step_s") == request.get("max_internal_step_s")
+            and check["voltages"] == request["voltages"] and check["currents"] == request["currents"]
+            and set(result["voltages_v"]) == set(request["voltages"])
+            and set(result["currents_a"]) == set(request["currents"]), "trace identity mismatch")
+    # Subtracting adjacent time stamps on long records costs a few ulps
+    # of the elapsed time. Never widen the solver's integration tolerance.
+    slack = 8 * math.ulp(stop_us*1e-6)
+    native.diagnostics(check, result["diagnostics"], step_ns*1e-9 + slack)
+    t = result["time_s"]
+    columns = dict(time=t, **result["voltages_v"], **result["currents_a"])
+    require(len(t) == check["samples"] and t[0] == 0 and abs(t[-1]-stop_us*1e-6) < 1e-15
+            and all(0 < y-x <= step_ns*1e-9 + slack for x, y in zip(t, t[1:]))
+            and all(len(c) == len(t) and all(map(math.isfinite, c)) for c in columns.values()),
+            "incomplete transient grid")
+    return columns
+
+
+def solve(binary, request, path, stop_us, step_ns, temp=27):
+    payload = json.dumps(request, separators=(",", ":")).encode()
+    check = native.invoke(binary, "check-trace", payload, 60)
+    require(check["temperature_c"] == temp, "incorrect temperature")
+    result = native.invoke(binary, "trace", payload, 2400)
+    columns = validate(check, payload, result, stop_us, step_ns)
+    data = json.dumps(result, separators=(",", ":"), allow_nan=False).encode()
+    with path.open("xb") as f:
+        f.write(data)
+    return columns, dict(check=check, diagnostics=result["diagnostics"], trace_sha256=sha256(data).hexdigest())
+
+
+def binaries(args):
+    return {key: ref.digest(value) for key, value in vars(args).items() if key in ("bin", "sdk", "ngspice")}

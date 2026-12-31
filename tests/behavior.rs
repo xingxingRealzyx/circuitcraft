@@ -110,6 +110,8 @@ fn invalid_and_non_finite_expressions_fail_closed() {
     for bad in [
         "1/0",
         "1e300*1e300",
+        "exp(1000)",
+        "exp(1,2)",
         "V(x)/1e-310",
         "I(Vx)",
         "V(x,y,0)",
@@ -122,5 +124,29 @@ fn invalid_and_non_finite_expressions_fail_closed() {
             solve_with_backend(&deck, Backend::Auto).is_err(),
             "accepted {bad}"
         );
+    }
+}
+
+#[test]
+fn exponential_feedback_has_the_correct_small_signal_gain() {
+    let deck = "Exponential macro
+.subckt cell in out params: a=22pF b=1nf c=1f
+E1 out 0 VALUE={IF(V(in)>0, ExP(2*V(in))*(a/b+c/1f),EXP(1000*V(in)))}
+.ends cell
+V1 in 0 DC 1 AC 1
+X1 in y cell
+R1 y 0 1k
+.op
+.ac lin 1 1k 1k
+.end";
+    for backend in [Backend::Dense, Backend::Sparse] {
+        let report = solve_with_backend(deck, backend).unwrap();
+        let [A::Op { data: op }, A::Ac { data: ac, .. }] = report.analyses.as_slice() else {
+            panic!()
+        };
+        let expected = 2_f64.exp() * 1.022;
+        close(op.voltages_v["y"][0], expected);
+        phasor(ac.voltages_v["y"][0], [2. * expected, 0.]);
+        assert!(solve_with_backend(&deck.replace("22pF", "22pFF"), backend).is_err());
     }
 }

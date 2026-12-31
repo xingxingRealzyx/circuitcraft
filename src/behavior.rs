@@ -37,6 +37,7 @@ enum Term {
     Voltage(usize),
     Neg(Id),
     Abs(Id),
+    Exp(Id),
     Binary(Op, Id, Id),
     If(Id, Id, Id),
     Limit(Id, Id, Id),
@@ -227,10 +228,14 @@ impl<'a, F: FnMut(&str) -> Res<usize>> Parser<'a, F> {
             self.need(")")?;
             return Ok(v);
         }
-        if name == "abs" {
+        if name == "abs" || name == "exp" {
             let k = self.expr(1, depth + 1)?;
             self.need(")")?;
-            return self.push(Term::Abs(k));
+            return self.push(if name == "abs" {
+                Term::Abs(k)
+            } else {
+                Term::Exp(k)
+            });
         }
         if !matches!(name.as_str(), "if" | "limit" | "min" | "max") {
             return Err(format!("unsupported VALUE function '{name}'"));
@@ -377,7 +382,7 @@ impl Expr {
         match self.terms[id] {
             Term::Literal(_) | Term::Voltage(0) => false,
             Term::Voltage(_) => true,
-            Term::Neg(a) | Term::Abs(a) => self.has_probe(a),
+            Term::Neg(a) | Term::Abs(a) | Term::Exp(a) => self.has_probe(a),
             Term::Binary(_, a, b) => self.has_probe(a) || self.has_probe(b),
             Term::If(a, b, c) | Term::Limit(a, b, c) => {
                 self.has_probe(a) || self.has_probe(b) || self.has_probe(c)
@@ -416,6 +421,7 @@ impl Expr {
             Term::Voltage(0) => 0.,
             Term::Voltage(i) => x.get(i).ok_or("invalid VALUE voltage index")?.re,
             Term::Neg(i) => -self.value(i, x, v)?,
+            Term::Exp(i) => self.value(i, x, v)?.exp(),
             Term::Abs(i) => self.value(i, x, v)?.abs(),
             Term::Binary(op, a, b) => apply(op, self.value(a, x, v)?, self.value(b, x, v)?)?,
             Term::If(test, a, b) => {
@@ -461,6 +467,7 @@ impl Expr {
                 Term::Literal(_) | Term::Voltage(0) => {}
                 Term::Voltage(node) => gradient.push((node, d)),
                 Term::Neg(k) => adj[k] = -d,
+                Term::Exp(k) => adj[k] = d * v[i],
                 Term::Abs(k) => adj[k] = if v[k] == 0. { 0. } else { d * v[k].signum() },
                 Term::If(test, a, b) => adj[if v[test] != 0. { a } else { b }] = d,
                 Term::Limit(k, a, b) => adj[limit(&v, k, a, b)] = d,

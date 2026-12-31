@@ -245,6 +245,17 @@ impl<'a> Parser<'a> {
             n += 1;
         }
         self.rest = &input[n..];
-        self.push(Term::Number(number(&input[..n])?))
+        // Model parameters often spell out the capacitance unit (e.g. 22pF).
+        // A lone F remains the engineering prefix femto.
+        let literal = &input[..n];
+        let value = match literal.as_bytes() {
+            [
+                ..,
+                b'f' | b'F' | b'p' | b'P' | b'n' | b'N' | b'u' | b'U' | b'm' | b'M',
+                b'f' | b'F',
+            ] => &literal[..n - 1],
+            _ => literal,
+        };
+        self.push(Term::Number(number(value)?))
     }
 }

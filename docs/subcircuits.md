@@ -38,6 +38,7 @@ target/release/circuitcraft solve examples/vendor/parameterized-filter.cir
 cargo test --locked --test vendor_params --test subckt
 ```
 
+- 电容参数可显式写 `22pF`、`10nF`、`4.7uF` 等带量级的数值。单独的后缀 `F` 仍按 SPICE 的 femto 解释。
 - 在顶层或定义内部用 `.param R=1k C=100n` 声明常量。在 `.subckt` 或实例的名称和端口列表之后填写 `PARAMS: R=1k C=100n`，也可省略 `PARAMS:`。可用空格或逗号分隔多个赋值，行首 `+` 接续上一条有效语句。分号到当前物理行末为注释。X 实例的空 `PARAMS:` 沿用子电路默认值。
 - 导入网表时，X 实例允许在首个赋值前重复一次标记。例如 `X1 in out stage PARAMS: PARAMS: gain=4` 与单个标记的写法等效。第二个标记后须留空格并给出赋值。在 `.subckt` 声明中重复标记、在赋值中途插入标记或连续写三个标记都会报错。常规参数作用域和重复赋值检查仍然生效。
 - 形参必须有默认值。实例右侧表达式在调用方求值，传入后再计算该实例的默认值和局部常量。只允许覆盖定义头中声明的形参。局部参数在本定义内优先于全局参数，嵌套调用需要显式传递。可前向引用，重复声明、循环依赖、未知变量或覆盖私有常量均报错。所有定义的默认值都要有效。

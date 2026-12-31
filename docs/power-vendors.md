@@ -2,6 +2,8 @@
 
 [批量工具](../tools/check_power_vendors.py)先运行[电源模板支路检查](power-templates.md)，再对选定模板执行完整瞬态。每个新工况使用同一个原厂文件和同一套外围电路，分别求解两次 CircuitCraft Gear。首批三个工况各运行一次 ngspice 47，第二、三批另用 ngspice 47 KLU 计算两种最大步长并检查收敛性。可另行复算 [TPS62162 的历史波形](vendor-startup.md)。这些结果只覆盖指定的宏模型和工况，未对照实板。
 
+[第四批](power-devices.md)使用独立的器件与组合工况检查工具。下文命令与 CSV 覆盖前三批。
+
 ## 离线输入
 
 需要 Python 3.9+、开发版 CircuitCraft、带候选索引的自有库 R30/M26 及对应 SDK。外部对照使用支持 PSpice 兼容模式的 ngspice 47。第二、三批要求 KLU，并核对求解器日志确认实际启用。CircuitCraft 的原生求解无需 ngspice。脚本不下载文件，模型使用者须另行取得原件并遵守适用条款。
@@ -59,7 +61,7 @@ run_power_checks --replay "$work/run" --out "$work/replay"
 
 - 每次指定新的库外、仓库外输出目录。新求解未指定 `--case` 时运行表中十三个模板及一个独立改版，也可重复传入不同的 `--case`。例如只用 `--case ldo` 复核线性稳压器。各应用顺次执行，`--jobs` 控制同一工况内同时运行的求解数，范围 1 至 3，默认 1。降压瞬态可能需要数分钟。每次原生求解的默认超时为 7,200 秒，可用 `--timeout` 调整。
 - `--check-only` 只检查库、激励、端口和两组原生计算计划，状态为 `PREFLIGHT_ONLY`。此时完整电路通过数为零。缺原件返回 `MISSING_MODEL`，错误绑定或损坏文件返回 `ERROR`，超时返回 `TIMEOUT`。任一选中工况出错或不符合判据，批次以非零状态结束。库快照不一致会中止审计。
-- 仅有一批原件时，按表中工况逐一传入 `--case`。使用 ZIP 时，先在器件库运行 `python3 -B tools/stage_ti_p1.py --batch all --vendor-dir "$vendor_dir" --out "$work/private"`，将 `vendor_dir` 改为该输出目录。只准备一批可用 `--batch first`、`--batch second` 或 `--batch third`。前两批合用 `--batch first-second`。
+- 仅有一批原件时，按表中工况逐一传入 `--case`。使用 ZIP 时，先在器件库运行 `python3 -B tools/stage_ti_p1.py --batch first-third --vendor-dir "$vendor_dir" --out "$work/private"`，将 `vendor_dir` 改为该输出目录。只准备一批可用 `--batch first`、`--batch second` 或 `--batch third`。前两批合用 `--batch first-second`。
 - 增量求解示例为 `run_power_checks --ngspice "$ngspice" --reuse "$first_run" --jobs 3 --out "$work/combined"`。每个 `--reuse` 接受一份带报告的原始运行目录。对于已记录的工况，核对求解器、输入、绑定与波形摘要，重新测量后复制所需文件。仅对未记录的工况求解。重复来源、损坏记录和版本不符都报错。不要同时重编所用的可执行文件。新目录可以独立复验。
 - `--replay` 默认复算原报告声明的候选工况，兼容首批三款。可用 `--case` 选择子集。复验要求与求解时相同的 CircuitCraft 二进制、库、候选绑定和原厂文件。它重跑支路试验和预检，校验原生输入及波形摘要，读取两份原生 JSON 和外部二进制原始输出，按当前判据重新积分。原厂完整瞬态不会再次求解。只使用来源可信的本机记录，同目录的摘要不能证明来源。
 - 如要合并既有 TPS62162 验收，在完整运行或复验命令中同时传入 `--tps62162-model "$ti_lib"` 和 `--tps62162-evidence "$archive"`。后者包含 `nominal/solved.json`、`fine/solved.json`、`engineering/solved.json` 及 `ngspice.json`。按[原有判据](vendor-startup.md#同工况自动对照)复算三组原生波形，外部数据使用该次摘要。只有对应模板、修订与库指纹一致且完整通过才单独计数。
@@ -114,7 +116,7 @@ run_power_checks --replay "$work/run" --out "$work/replay"
 | TPS63000 原模板，未通过 | 50,001 | 262,092 | 231.938 / 231.991 | 3.303270 V | 1.482 mV | 16.297 mV |
 | TPS63000 加 47 pF，单独试验通过 | 50,001 | 275,197 | 290.787 / 290.891 | 3.305114 V | 1.228 mV | 26.649 mV |
 
-TPS63000 原模板四条波形的启动峰值均约 3.493 V，超过 3.465 V 的上限。因此选中 `filtered` 的整批复验应返回 `FAIL`，退出码为 1。以自有库的 CL10C470JB8NNNC 在上臂并联 47 pF 后，原生峰值降至 3.313 V，达到 90% 的时间延后约 59 µs。改版仅供复核，尚未评价环路裕量、容差或实板。TPS259531 在过载窗的输入均流为 1.840 A，输出均压为 3.067 V，恢复后均压为 4.957 V。
+TPS63000 原模板四条波形的启动峰值均约 3.493 V，超过 3.465 V 的上限。因此选中 `filtered` 的整批复验应返回 `FAIL`，退出码为 1。以自有库的 CL10C470JB8NNNC 在上臂并联 47 pF 后，原生峰值降至 3.313 V，达到 90% 的时间延后约 59 µs。[第四批复验](power-devices.md)发现该改版在部分组合工况的参考纹波超限，仍保留为试验。TPS259531 在过载窗的输入均流为 1.840 A，输出均压为 3.067 V，恢复后均压为 4.957 V。
 
 表中采用原生标称运行对第一条 ngspice 参考。第二批首轮使用默认线性求解器、最大步长 100 ns。两个 TLV755P 的瞬时偏差超限，TPS22918 外部求解在约 548 µs 中断。切换到 KLU 并加密外部采样后，五款均通过六组对照，保留原有阈值、激励和原厂文件。仅限表中工况。两个外部步长的结果见报告中的 `reference_fine_vs_reference`。
 
