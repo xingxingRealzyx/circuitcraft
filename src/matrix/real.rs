@@ -65,6 +65,7 @@ impl Real {
         labels: &[String],
         cache: &Cache,
         reuse: &Reuse,
+        shifted: bool,
     ) -> Result<Vec<C>, String> {
         let mut slot = reuse.0.borrow_mut();
         if let Some(plan) = slot.as_mut()
@@ -78,7 +79,16 @@ impl Real {
         for &(i, j, v) in &self.data {
             a.add(i as usize, j as usize, C::from(v));
         }
-        let x = a.solve(labels, cache)?;
+        let x = match a.solve(labels, cache) {
+            Err(e) if shifted && e.starts_with("singular or ill-conditioned") => {
+                let mut scaled = Sparse::new(self.n);
+                for &(i, j, v) in &self.data {
+                    scaled.add(i as usize, j as usize, C::from(v));
+                }
+                return scaled.equilibrate(labels).ok_or(e);
+            }
+            answer => answer?,
+        };
         let order = cache.take_order();
         *slot = Plan::compile(&self.data, &order);
         Ok(x)
@@ -286,7 +296,7 @@ mod tests {
             ] {
                 row.add(i, j, C::from(v));
             }
-            row.solve(&labels, &cache, &reuse)
+            row.solve(&labels, &cache, &reuse, true)
         };
         for (g, s) in [(2., 1.), (3., 2.), (0., 3.), (-0.5, 4.)] {
             let x = solve(g, s).unwrap();

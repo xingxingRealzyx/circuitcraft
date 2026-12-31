@@ -60,6 +60,14 @@ def _validate(check, payload, result, stop_us, step_ns):
             and check["voltages"] == request["voltages"] and check["currents"] == request["currents"]
             and set(result["voltages_v"]) == set(request["voltages"])
             and set(result["currents_a"]) == set(request["currents"]), "trace identity mismatch")
+    control = check.get("gear_control")
+    if control is not None or "gear_control" in request:
+        expected = dict(relative_tolerance=.001, event_tolerance_s=1e-12, affine_events=False, windows=[])
+        expected.update(request.get("gear_control", {}))
+        require(control == expected and "gear_control" in request, "Gear control mismatch")
+        counts = result["diagnostics"].get("window_steps", [])
+        require(len(counts) == len(control["windows"]) and all(type(n) is int and n > 0 for n in counts)
+                and sum(counts) <= result["diagnostics"]["accepted"], "incomplete window diagnostics")
     # Subtracting adjacent time stamps on long records costs a few ulps
     # of the elapsed time. Never widen the solver's integration tolerance.
     slack = 8 * math.ulp(stop_us*1e-6)

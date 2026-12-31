@@ -110,6 +110,15 @@ class NativeProtection(unittest.TestCase):
         waves["out"][44000] = 1.  # A spurious restart after a shallow EN toggle.
         self.assertFalse(pp.measure("latch", waves)["criteria"]["remains_latched"])
 
+    def test_only_full_vin_cycle_clears_fault_with_en_held_high(self):
+        waves = solve("power_cycle")
+        result = pp.measure("power_cycle", waves)
+        self.assertEqual(result["status"], "PASS", result)
+        waves["out"][45000] = 5.
+        self.assertFalse(pp.measure("power_cycle", waves)["criteria"]["remains_latched"])
+        waves["en"][46400] = 0.
+        self.assertFalse(pp.measure("power_cycle", waves)["criteria"]["remains_latched"])
+
     def test_overload_removed_does_not_invent_a_thermal_trip(self):
         waves = solve("latch", ("Gload out 0 VALUE={V(press)*V(out)}", "Rabsent out 0 1T"))
         result = pp.measure("latch", waves)

@@ -12,6 +12,69 @@ pub enum Integration {
     Gear,
 }
 
+/// Tighten Gear integration without changing the public capture grid.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StepWindow {
+    pub start_s: f64,
+    pub end_s: f64,
+    pub max_step_s: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GearControl {
+    pub relative_tolerance: f64,
+    pub event_tolerance_s: f64,
+    pub affine_events: bool,
+    pub windows: Vec<StepWindow>,
+}
+
+impl Default for GearControl {
+    fn default() -> Self {
+        Self {
+            relative_tolerance: 1e-3,
+            event_tolerance_s: 1e-12,
+            affine_events: false,
+            windows: vec![],
+        }
+    }
+}
+
+impl GearControl {
+    pub(crate) fn validate(&self, stop: f64, cap: Option<f64>) -> Result<(), String> {
+        if !(1e-6..=1e-3).contains(&self.relative_tolerance)
+            || !(1e-15..=1e-12).contains(&self.event_tolerance_s)
+            || self.windows.len() > 128
+        {
+            return Err("Gear requires relative_tolerance in 1e-6..1e-3, event_tolerance_s in 1e-15..1e-12 and at most 128 windows".into());
+        }
+        let mut prev = 0.;
+        let outside = cap.unwrap_or(f64::INFINITY);
+        let mut required = 0.;
+        for w in &self.windows {
+            if !(prev <= w.start_s
+                && w.start_s < w.end_s
+                && w.end_s <= stop
+                && w.max_step_s.is_finite()
+                && w.max_step_s > 0.)
+            {
+                return Err(
+                    "Gear needs ordered non-overlapping in-range windows with positive steps"
+                        .into(),
+                );
+            }
+            required +=
+                (w.start_s - prev) / outside + (w.end_s - w.start_s) / outside.min(w.max_step_s);
+            prev = w.end_s;
+        }
+        if required + (stop - prev) / outside > 6_000_000. {
+            return Err("Gear integration budget exceeded".into());
+        }
+        Ok(())
+    }
+}
+
 /// The simulator always runs from bias to the end of .tran. Only public
 /// samples in this interval are materialized. Keep skipped extrema as well.
 #[derive(Deserialize, Serialize, Debug)]
@@ -57,6 +120,7 @@ struct Request {
     integration: Integration,
     #[serde(default)]
     max_internal_step_s: Option<f64>,
+    gear_control: Option<GearControl>,
     capture: Option<Capture>,
     #[serde(default)]
     voltages: Vec<String>,
@@ -80,6 +144,8 @@ pub struct Check {
     pub integration: Integration,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_internal_step_s: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gear_control: Option<GearControl>,
     pub voltages: Vec<String>,
     pub currents: Vec<String>,
 }
@@ -128,9 +194,13 @@ fn plan(text: &str, backend: Backend) -> Result<Plan, String> {
         solver.check_returns(false)?;
         solver.matrix
     };
-    if r.max_internal_step_s.is_some_and(|h| stop / h > 6_000_000.) {
-        return Err("Gear integration budget exceeded".into());
+    if r.gear_control.is_some() && r.integration != Integration::Gear {
+        return Err("gear_control requires Gear".into());
     }
+    r.gear_control
+        .as_ref()
+        .unwrap_or(&GearControl::default())
+        .validate(*stop, r.max_internal_step_s)?;
     let times = if r.capture.is_some() {
         axis::bounded_times(&circuit, *step, *stop, 1_000_000)?
     } else {
@@ -171,6 +241,7 @@ fn plan(text: &str, backend: Backend) -> Result<Plan, String> {
         capture: r.capture,
         integration: r.integration,
         max_internal_step_s: r.max_internal_step_s,
+        gear_control: r.gear_control,
         voltages: r.voltages,
         currents: r.currents,
     };
@@ -235,7 +306,7 @@ pub fn solve_with_backend(input: &str, backend: Backend) -> Result<Report, Strin
             })
             .collect::<Vec<_>>()
     });
-    let capture = |x: &[num_complex::Complex64], a: Vec<num_complex::Complex64>| {
+    let mut capture = |x: &[num_complex::Complex64], a: Vec<num_complex::Complex64>| {
         let k = index;
         index += 1;
         if !range.contains(&k) {
@@ -263,7 +334,16 @@ pub fn solve_with_backend(input: &str, backend: Backend) -> Result<Report, Strin
             solver.transient(&times, &mut StepControl::new(), capture)?;
             None
         }
-        Integration::Gear => Some(solver.gear(&times, check.max_internal_step_s, capture)?),
+        Integration::Gear => Some(solver.gear(
+            &times,
+            check.max_internal_step_s,
+            check.gear_control.as_ref(),
+            false,
+            |_, x, a, _| {
+                capture(x, a);
+                Ok(())
+            },
+        )?),
     };
     let traces = Traces {
         voltages_v: check.voltages.iter().cloned().zip(voltages).collect(),
@@ -298,6 +378,8 @@ pub struct GearDiagnostics {
     pub newton_retries: usize,
     pub error_rejections: usize,
     pub event_splits: usize,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub window_steps: Vec<usize>,
     pub first_order_steps: usize,
     pub smallest_step_s: f64,
     pub largest_step_s: f64,

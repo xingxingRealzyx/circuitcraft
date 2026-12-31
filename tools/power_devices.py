@@ -1,4 +1,4 @@
-"""Five additional R30 power applications with separate vendor and engineering cases."""
+"""R30 power applications with separate vendor and engineering cases."""
 from bisect import bisect_left, bisect_right
 from hashlib import sha256
 import math
@@ -7,6 +7,7 @@ import re
 
 from check_library_passives import read, require
 from check_power_tree import PIN
+import power_extended
 import power_buck
 import power_protection
 
@@ -35,8 +36,8 @@ BUCK = dict(power_buck.CASES["buck_proxy"], basis="vendor", entry="TPS54302_TRAN
             options="method=trap reltol=0.001",
             notes="TI startup mode. Move EN initial condition to the connected open pin. Preserve internal COMP IC.")
 CASES = {"buck": BUCK, "transition": BB, **power_protection.CASES, "mux_vendor": power_protection.MUX_VENDOR,
-         **power_buck.CASES}
-PORTS = {"C311983": "6 5 1 2 3 4", "C109322": "14 5 6 4 11 9 2 10 1 3 12 12 7 7 15",
+         **power_buck.CASES, **power_extended.CASES}
+PORTS = {**power_extended.PORTS, "C311983": "6 5 1 2 3 4", "C109322": "14 5 6 4 11 9 2 10 1 3 12 12 7 7 15",
          "C24593": "2 5 5 4 1 1 1 3 2", "C485916": "3 12 10 7 2 5 4 6 11 9 1 8"}
 
 
@@ -87,16 +88,18 @@ def bind(key, root, folder, apps, inspect):
     identity = dict(application=app["id"], part_id=pid, mpn=chip["mpn"], revision=app["revision"],
                     basis=case["basis"], notes=case["notes"])
     if case["basis"] == "engineering":
-        if key == "latch":
+        if key in ("latch", "power_cycle"):
             block, h = read(root, ROOT / "blocked.json", 1)
             require(h == BLOCKED and block["pin"] == PIN and block["part_id"] == pid
                     and block["reason"] == "encrypted-pspice", "wrong encryption record")
             identity["blocked_vendor"] = dict(reason=block["reason"], sha256=block["file_sha256"])
         return identity, b""
-    index, h = read(root, ROOT / "manifest.json", 1)
-    require(index["pin"] == PIN and h == MANIFEST, "wrong candidate manifest")
+    extended = key in power_extended.CASES
+    batch = ROOT.with_name("ti-p1e") if extended else ROOT
+    index, h = read(root, batch / "manifest.json", 1)
+    require(index["pin"] == PIN and h == (power_extended.MANIFEST if extended else MANIFEST), "wrong candidate manifest")
     item, = [i for i in index["entries"] if i["part_id"] == pid]
-    desc, digest = read(root, ROOT / pid / "spice.json", 1)
+    desc, digest = read(root, batch / pid / "spice.json", 1)
     data = desc["data"]
     require(item["sha256"] == digest and item["review"]["status"] == "candidate"
             and item["filename"] == case["filename"] and desc["basis"] == "vendor"
@@ -117,7 +120,7 @@ def bind(key, root, folder, apps, inspect):
                          re.sub(rb"\r?\n\+", b" ", raw))
     require(header.decode("ascii").split("PARAMS:")[0].split() == [p["name"] for p in data["ports"]],
             "wrong vendor header")
-    model = power_protection.prepare(key, raw)
+    model = power_extended.prepare(key, raw) if extended else power_protection.prepare(key, raw)
     if key == "buck":
         model, count = re.subn(rb"(?im)^\.ic[ \t]+V\(EN \)=0", b"* EN IC at top level", raw)
         require(count == 1, "expected one EN IC")
@@ -178,6 +181,8 @@ def transition(columns):
 
 
 def measure(key, columns):
+    if key in power_extended.CASES:
+        return power_extended.measure(key, columns)
     if key == "transition":
         return transition(columns)
     if key in ("buck", "buck_proxy"):

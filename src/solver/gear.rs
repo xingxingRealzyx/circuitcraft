@@ -1,20 +1,19 @@
 //! Adaptive BDF1/BDF2 for stiff switching transients.
 use super::{C, History, Kind, Mode, Solver};
-use crate::trace::GearDiagnostics;
+use crate::trace::{GearControl, GearDiagnostics};
 
 // A divided-difference estimate of local truncation error. The units of
 // the floor follow the state (V, C, A). Match the engineering transient
 // profile with RELTOL 1e-3 and a truncation factor of seven.
 const TRUNCATION_FACTOR: f64 = 7.;
-const RELTOL: f64 = 1e-3;
 const MAX_TRIALS: usize = 6_000_000;
 impl Solver<'_> {
-    fn crossing(&self, a: &[C], b: &[C]) -> Option<f64> {
+    fn crossing(&self, a: &[C], b: &[C], affine: bool) -> Option<f64> {
         let expr = self.behaviors.iter().filter_map(|e| {
             let Kind::Behavior { expr, .. } = &e.kind else {
                 return None;
             };
-            expr.crossing(a, b)
+            expr.crossing(a, b, affine)
         });
         let switches = self.nonlinear.iter().filter_map(|e| {
             let Kind::S { plus, minus, model } = e.kind else {
@@ -40,14 +39,20 @@ impl Solver<'_> {
         &self,
         times: &[f64],
         max_step: Option<f64>,
-        mut capture: impl FnMut(&[C], Vec<C>),
+        control: Option<&GearControl>,
+        internal: bool,
+        mut capture: impl FnMut(f64, &[C], Vec<C>, bool) -> Result<(), String>,
     ) -> Result<GearDiagnostics, String> {
+        let default_control = GearControl::default();
+        let cfg = control.unwrap_or(&default_control);
+        let mut window = 0;
         let mut stats = GearDiagnostics {
+            window_steps: vec![0; cfg.windows.len()],
             smallest_step_s: f64::INFINITY,
             ..Default::default()
         };
         let mut x = self.solve(Mode::Bias, &self.initial())?;
-        capture(&x, self.currents(Mode::Bias, &x)?);
+        capture(0., &x, self.currents(Mode::Bias, &x)?, true)?;
         for line in &self.lines {
             line.start(&x)?;
         }
@@ -64,6 +69,9 @@ impl Solver<'_> {
             return Err("Gear requires a resolvable positive time axis".into());
         }
 
+        // Line delay histories and per-step exports require strictly
+        // increasing absolute f64 times. Keep their exact failure mode.
+        let allow_local = !internal && self.lines.is_empty();
         let mut failed = 0;
         let mut restart = true;
         for &stop in &times[1..] {
@@ -74,21 +82,33 @@ impl Solver<'_> {
             // enlarge a user cap, a line delay, or a rejected step.
             let tick = t.next_up() - t;
             dt = dt.min(initial.max(tick));
+            let mut tail = 0.;
+            let mut micro_count = 0;
             while t < stop {
                 stats.trials += 1;
                 if stats.trials > MAX_TRIALS {
                     return Err(format!("Gear integration budget exceeded at t={t:e}"));
                 }
-                let remaining = stop - t;
-                let try_h = dt.min(limit).min(max_step.unwrap_or(f64::INFINITY));
-                let end = if remaining <= try_h + 8. * f64::EPSILON * stop {
-                    stop
-                } else if remaining < 1.35 * try_h {
-                    t + remaining * 0.5
-                } else {
-                    t + try_h
-                };
-                let h = end - t;
+                while cfg.windows.get(window).is_some_and(|w| t >= w.end_s) {
+                    window += 1;
+                }
+                // Keep a continuous history on both sides of an internal
+                // refinement boundary. Capture only on the requested grid.
+                let mut boundary = stop;
+                let mut local = f64::INFINITY;
+                if let Some(w) = cfg.windows.get(window) {
+                    if t < w.start_s {
+                        boundary = boundary.min(w.start_s);
+                    } else {
+                        boundary = boundary.min(w.end_s);
+                        local = w.max_step_s;
+                    }
+                }
+                let try_h = dt
+                    .min(limit)
+                    .min(local)
+                    .min(max_step.unwrap_or(f64::INFINITY));
+                let (end, h, new_tail) = local_step(t, tail, boundary, try_h, allow_local)?;
                 if h <= 0. {
                     return Err(format!(
                         "Gear unresolved step at {t:e}, requested {try_h:e}, resolution {tick:e}"
@@ -145,6 +165,22 @@ impl Solver<'_> {
                         continue;
                     }
                     Ok(Some(y)) => y,
+                    // A sharp decrease in h near a switching edge can
+                    // leave a huge previous slope in the BDF2 history.
+                    // Retry *at the same step* with BDF1 and recompute
+                    // the LTE. No accepted history or sample is changed.
+                    Err(e)
+                        if allow_local
+                            && ratio > 0.
+                            && h < 128. * (t.next_up() - t)
+                            && e.starts_with("Newton iteration did not converge") =>
+                    {
+                        stats.newton_retries += 1;
+                        stats.last_newton_retry = Some(format!("t={t:e}, step={h:e}: {e}"));
+                        dt = h;
+                        restart = true;
+                        continue;
+                    }
                     Err(e)
                         if failed < 12
                             && h > 64. * f64::EPSILON * stop
@@ -177,11 +213,14 @@ impl Solver<'_> {
                 };
                 // Only accepted states may change integration or line history.
                 // Re-evaluate the MNA system at an interpolated crossing.
-                let event = self.crossing(&x, &next);
+                let event = self.crossing(&x, &next, cfg.affine_events);
                 if let Some(f) = event
-                    && h > 1e-12
-                    && f > 0.005
-                    && f < 0.995
+                    && h > cfg.event_tolerance_s
+                    && (if cfg.event_tolerance_s < 1e-12 || cfg.affine_events {
+                        h * f > cfg.event_tolerance_s && h * (1. - f) > cfg.event_tolerance_s
+                    } else {
+                        f > 0.005 && f < 0.995
+                    })
                 {
                     stats.event_splits += 1;
                     dt = h * f;
@@ -202,7 +241,9 @@ impl Solver<'_> {
                         };
                         let test = raw.abs()
                             / (TRUNCATION_FACTOR
-                                * (tol + RELTOL * v.abs().max(a.abs()).max((a - b).abs())));
+                                * (tol
+                                    + cfg.relative_tolerance
+                                        * v.abs().max(a.abs()).max((a - b).abs())));
                         if !test.is_finite() {
                             error = f64::INFINITY;
                             worst = _k;
@@ -250,7 +291,7 @@ impl Solver<'_> {
                 .clamp(0.15, 2.);
                 dt = h * factor;
                 if error > 1. {
-                    if t + dt <= t {
+                    if !allow_local && t + dt <= t {
                         return Err(format!(
                             "Gear time resolution at {t:e}, state {}, normalized error {error:e}",
                             self.labels[worst]
@@ -258,6 +299,9 @@ impl Solver<'_> {
                     }
                     stats.error_rejections += 1;
                     continue;
+                }
+                if local.is_finite() {
+                    stats.window_steps[window] += 1;
                 }
                 stats.accepted += 1;
                 stats.first_order_steps += usize::from(ratio == 0.);
@@ -268,13 +312,22 @@ impl Solver<'_> {
                 for line in &self.lines {
                     line.push(end, &next, self.lines.len())?;
                 }
-                if end == stop {
-                    capture(&next, self.currents(mode, &next)?);
+                if internal || end == stop {
+                    capture(end, &next, self.currents(mode, &next)?, end == stop)?;
                 }
                 older = old;
                 old = x;
                 x = next;
+                if end == t {
+                    micro_count += 1;
+                    if micro_count > 256 {
+                        return Err(format!("Gear local time resolution at {t:e} h={h:e}."));
+                    }
+                } else {
+                    micro_count = 0;
+                }
                 t = end;
+                tail = new_tail;
                 prev = last;
                 last = h;
                 restart = event.is_some();
@@ -282,5 +335,81 @@ impl Solver<'_> {
         }
         stats.symbolic_reuses = self.reuse.1.get();
         Ok(stats)
+    }
+}
+
+// Track the sub-ulp remainder of accepted steps during a fast edge at
+// a late absolute time. t remains the representable lower bound used by
+// independent sources. The integrator uses the full elapsed h. Never
+// round up into the next source, window or output boundary early.
+// Rejected trials leave both pieces of the clock untouched.
+fn local_step(
+    t: f64,
+    tail: f64,
+    boundary: f64,
+    try_h: f64,
+    enabled: bool,
+) -> Result<(f64, f64, f64), String> {
+    let remaining = (boundary - t) - tail;
+    let ulp = t.next_up() - t;
+    let micro = (try_h < 128. * ulp || tail != 0.) && enabled;
+    let (end, h, new_tail) = if micro {
+        let h = if remaining <= try_h {
+            remaining
+        } else if remaining < 1.35 * try_h {
+            remaining * 0.5
+        } else {
+            try_h
+        };
+        let total = tail + h;
+        if tail >= total {
+            return Err(format!("Gear time resolution exhausted at {t:e}"));
+        }
+        if h == remaining {
+            (boundary, h, 0.)
+        } else {
+            let round = t + total;
+            let end = if round >= boundary || round - t > total {
+                round.next_down()
+            } else {
+                round
+            };
+            (end, h, total - (end - t))
+        }
+    } else {
+        let end = if remaining <= try_h + 8. * f64::EPSILON * boundary {
+            boundary
+        } else if remaining < 1.35 * try_h {
+            t + remaining * 0.5
+        } else {
+            t + try_h
+        };
+        (end, end - t, 0.)
+    };
+    Ok((end, h, new_tail))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::local_step;
+
+    #[test]
+    fn fractional_steps_land_on_the_boundary_once_and_respect_the_cap() {
+        let start = 1_f64;
+        let boundary = start.next_up();
+        let quarter = (boundary - start) * 0.25;
+        let mut now = start;
+        let mut tail = 0.;
+        for i in 1..=4 {
+            let (end, h, next_tail) = local_step(now, tail, boundary, quarter, true).unwrap();
+            assert_eq!(h, quarter);
+            assert_eq!(end, if i == 4 { boundary } else { start });
+            assert_eq!(end - start + next_tail, quarter * i as f64);
+            now = end;
+            tail = next_tail;
+        }
+        assert_eq!(tail, 0.);
+        // Saturating even the local time representation is a hard error.
+        assert!(local_step(start, quarter, boundary, 1e-40, true).is_err());
     }
 }

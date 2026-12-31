@@ -33,9 +33,11 @@ python3 -B tools/verify_advanced.py --bin "$bin" --matrix sparse
 - `netlist` 含一条 `.tran`。指定正值周期 `period_s`、正值目标 `target_v`、非地电压节点 `voltage` 和电流支路 `current`。按流入首端记正电流。设置正的全状态残差阈值 `voltage_tolerance_v` 和 `current_tolerance_a`。
 - 仿真至少 4 个完整周期，每周期输出步数为整数，最快激励每周期至少 32 步。至少有一个变化的 PULSE 或无衰减 SIN。各周期激励的周期必须整除指定周期。启动延迟和 PWL 的末点之后至少留出 3 个整周期。带记忆的 T 线暂不接受。
 - 最后三个周期的相邻同相边界和首尾边界都要检查矩阵状态，包括电感电流、电容支路及内部极点。检查最多 10 个边界的单向漂移，按局部几何衰减估算残余变化。残差小但缓慢充电的 RC 也可能被标为 `unsettled`。这是受迫周期的瞬态收敛检测，无法证明唯一性、全局稳定性或排除极慢模式。
-- `peak_v`、`peak_current_a` 和 `first_90_pct_s` 观察全程。记录已接受的积分半步，第一次达到目标 90% 的时间按相邻点线性插值，未达到为 null。拒绝的试步不参与计算。峰值仍受时间分辨率限制。遇到窄脉冲应缩小步长再算。
-- `last_cycle` 保留末周期非等间隔波形，包含左右边界。均值和有效值按每个已接受试步的中点及步长积分，避免在电流突变处将上一区间的斜率外推。只有检测到收敛时才返回 `steady_state`。三个可选稳态上限分别为 `max_mean_error_v`、`max_ripple_v`、`max_abs_current_a`。另可指定全程上限 `max_peak_v` 和 `max_peak_current_a`。
+- `peak_v`、`peak_current_a` 和 `first_90_pct_s` 观察全程。TR-BDF2 记录已接受的积分半步，Gear 记录已接受的内部步终点，第一次达到目标 90% 的时间按相邻点线性插值，未达到为 null。拒绝的试步不参与计算。峰值仍受时间分辨率限制。遇到窄脉冲应缩小步长再算。
+- `last_cycle` 保留末周期非等间隔波形，包含左右边界。TR-BDF2 按接受步的中点及步长积分。Gear 按相邻端点的梯形积分计算均值和均方值。只有检测到收敛时才返回 `steady_state`。三个可选稳态上限分别为 `max_mean_error_v`、`max_ripple_v`、`max_abs_current_a`。另可指定全程上限 `max_peak_v` 和 `max_peak_current_a`。
 - 任何已知超限均为 `out_of_spec`。无超限时，未收敛为 `unsettled`，收敛且提供限值为 `within_limits`，未提供限值为 `settled`。CLI 返回成功只表示报告已生成。自动验收要检查状态、限值范围和 `steady_state`。
+
+可选 `power` 在末周期核算输入、负载、损耗和储能漂移。启用时同时检查功率方向、平衡及积分分辨率，见[周期功率示例](power-precision.md)。
 
 ## 闭环负载阶跃
 

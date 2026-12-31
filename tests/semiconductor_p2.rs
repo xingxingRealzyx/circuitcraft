@@ -130,7 +130,10 @@ D1 {a} {b} d
         for method in ["tr_bdf2", "gear"] {
             let mut req = json!({"netlist":net,"voltages":["out","ref"],"currents":["M1","D1"],"integration":method});
             if method == "gear" {
-                req["max_internal_step_s"] = json!(2e-12);
+                req["gear_control"] = json!({
+                    "relative_tolerance":1e-5,
+                    "windows":[{"start_s":20e-9,"end_s":25e-9,"max_step_s":2e-12}]
+                });
             }
             for backend in BACKENDS {
                 let r = trace::solve_with_backend(&req.to_string(), backend).unwrap();

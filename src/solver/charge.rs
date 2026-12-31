@@ -238,6 +238,18 @@ impl<'a> Charge<'a> {
             Mode::Time(_, h) => {
                 let (rate, current) = self.companion(h, q)?;
                 let (v, u) = self.voltages(guess);
+                // I(guess) already contains charge *differences*. In
+                // increment coordinates do not first translate the RHS
+                // to absolute voltages, losing that small current.
+                if !a.origin.is_empty() {
+                    a.add(self.p, k, 1.);
+                    a.add(self.n, k, -1.);
+                    a.rhs(k, current);
+                    a.increment(k, self.p, -rate * dv);
+                    a.increment(k, self.control, -rate * du);
+                    a.increment(k, self.n, rate * (dv + du));
+                    return Ok(());
+                }
                 a.rhs(k, current - rate * (dv * v + du * u));
                 C::from(rate)
             }

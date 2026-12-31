@@ -45,6 +45,8 @@ target/release/circuitcraft solve examples/orion-reset.cir > target/reset.json
 | 复核层级模型与自有库 | `check`、`solve`、离线脚本 | [参数传递](docs/subcircuits.md)、[行为源](docs/behavior.md)、[器件审计](docs/library-coverage.md)、[输出电容](docs/output-network.md) |
 | 批量复核电源模板 | `check_power_templates.py`、`check_power_vendors.py` | [无源支路和缺失模型](docs/power-templates.md)、[前三批 TI 芯片的完整瞬态与对照](docs/power-vendors.md) |
 | 器件、组合工况与多路电源 | `check_power_devices.py`、`check_power_corners.py`、`check_power_tree.py` | [第四批电源验证](docs/power-devices.md)、[保护与回切](docs/power-protection.md)、[供电树](docs/power-tree.md) |
+| 开关精度、损耗与选型 | `periodic`、`check_loop_response.py`、`check_power_optimizer.py` | [周期功率和第五批原件验证](docs/power-precision.md)、[TPS63000 多参数搜索](docs/power-optimizer.md) |
+| 全库电源回归 | `check_power_catalog.py` | [116 个模板的工程与外围检查](docs/power-catalog.md)，与累计通过原厂对照的 18 个原模板分开统计 |
 
 运行 `python3 -B tools/verify_advanced.py --bin target/release/circuitcraft` 可复验开发版示例。加入 `--matrix sparse` 可强制稀疏求解。原厂对照需有权使用的本机模型。可分别检查 [TPS62162](docs/vendor-startup.md)，以及[降压、升压、升降压、线性稳压、负载开关和电子保险丝电路](docs/power-vendors.md)的启动、减载与恢复。批量工具生成逐模板 CSV，支持复用旧波形并求解新增工况。前三批的十三款原厂模型使用独立候选绑定。TPS63000 原模板启动过冲超限，另加 47 pF 前馈能改善标称启动，组合工况仍有纹波超限。正式库版本保持不变。
 

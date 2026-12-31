@@ -112,6 +112,30 @@ impl Capacitor<'_> {
             a.add(k, reference, -ratio);
             return;
         }
+        // In the increment system, apply C/h to voltage differences.
+        // Subtracting absolute companion currents first can inject a
+        // spurious current larger than the entire device current.
+        if let Mode::Time(
+            _,
+            History::Gear {
+                step,
+                previous,
+                older,
+                ratio: r,
+            },
+        ) = mode
+            && !a.origin.is_empty()
+        {
+            let history = rate * (self.voltage(&a.origin) - self.voltage(previous))
+                + (self.farads / step * r * r / (1. + r))
+                    * (self.voltage(older) - self.voltage(previous))
+                - a.origin[k];
+            a.increment(k, self.p, -rate);
+            a.increment(k, self.n, rate);
+            a.increment(k, k, 1.);
+            a.rhs(k, history);
+            return;
+        }
         a.add(k, self.p, -rate);
         a.add(k, self.n, rate);
         a.add(k, k, 1.);
@@ -431,8 +455,22 @@ impl<'a> Solver<'a> {
         } else {
             Matrix::new(self.matrix)
         };
+        // Below 0.1 ps even ~100 nF at a 1 V bias loses more than
+        // 0.1 nA when evaluating two C/h terms separately. Shift the
+        // unknowns and integrate the changes instead. The same pivot,
+        // linear residual and nonlinear convergence tests still apply.
+        let shifted = matches!(mode, Mode::Time(_, History::Gear { step, .. }) if step < 1e-13);
+        if shifted {
+            a.origin = guess.to_vec();
+        }
         self.stamp(&mut a, mode, guess, first, seed_conductance, assist)?;
-        a.refactor(&self.labels, &self.cache, &self.reuse)
+        let mut next = a.refactor(&self.labels, &self.cache, &self.reuse)?;
+        if shifted {
+            for (v, g) in next.iter_mut().zip(guess) {
+                *v += g;
+            }
+        }
+        Ok(next)
     }
 
     fn stamp(
@@ -472,6 +510,27 @@ impl<'a> Solver<'a> {
                         value - gradient.iter().map(|&(i, g)| guess[i].re * g).sum::<f64>()
                     };
                     if *voltage {
+                        // A selected IF arm may make the output voltage
+                        // identical to its own control. Its entire branch
+                        // row then vanishes, irrespective of any KCL shunt.
+                        // Describe the local linearization, never choose a
+                        // voltage or assume a global root exists.
+                        if p != n
+                            && gradient.len() == usize::from(p != 0) + usize::from(n != 0)
+                            && gradient
+                                .iter()
+                                .all(|&(k, g)| (k == p && g == 1.) || (k == n && g == -1.))
+                        {
+                            let issue = if bias == 0. {
+                                "unconstrained"
+                            } else {
+                                "inconsistent"
+                            };
+                            return Err(format!(
+                                "line {} ({}): {issue} behavioral voltage feedback, zero Jacobian row for {} (offset {bias:e})",
+                                e.line, e.name, self.labels[branch]
+                            ));
+                        }
                         a.add(p, branch, 1.);
                         a.add(n, branch, -1.);
                         a.add(branch, p, 1.);
@@ -495,6 +554,7 @@ impl<'a> Solver<'a> {
                     a.add(n, p, -1. / r);
                     continue;
                 }
+                Kind::D(_) if assist.cold => (1e-9, C::ZERO),
                 Kind::R(r) => (1.0 / r, C::ZERO),
                 Kind::CurrentControlled {
                     voltage: false,
@@ -692,7 +752,9 @@ impl<'a> Solver<'a> {
             }
         };
         let mut worst = String::new();
-        let limit = if gear { 18 } else { MAX_ITERATIONS };
+        // Several controls may switch sequentially before a junction
+        // starts converging. Bound the work without loosening tolerances.
+        let limit = if gear { 48 } else { MAX_ITERATIONS };
         for step in 0..limit {
             let (next, seeded) = match self.linearize(mode, &x, step == 0, false, assist) {
                 Ok(next) => (next, false),
@@ -717,10 +779,10 @@ impl<'a> Solver<'a> {
             if matches!(mode, Mode::Bias | Mode::Dc(..)) {
                 damping = damping.min(self.table_damping(&x, &next));
             }
-            // A damped seed may not yet turn on an unrelated floating
-            // channel. Only retry the shunt while the initial guess is
-            // limited. Never accept a shunted solution as convergence.
-            allow_seed = seeded && damping < 1.;
+            // A Gear trial may turn off the sole conducting junction
+            // partway through Newton. Allow a fresh seed at that point.
+            // Acceptance always requires a full, unshunted solve.
+            allow_seed = gear || (seeded && damping < 1.);
             if !seeded
                 && damping == 1.0
                 && next
@@ -827,8 +889,15 @@ impl<'a> Solver<'a> {
             if !seeded && step >= 6 && step + 1 < limit && !gear {
                 damping = self.backtrack(mode, &x, &next, assist, damping);
             }
+            // Interpolate the increment so an already exact voltage stays
+            // bit-identical during damping of an unrelated junction. A
+            // one-ulp drift can select the opposite arm of a hard IF.
             for (a, b) in x.iter_mut().zip(next) {
-                *a = *a * (1.0 - damping) + b * damping;
+                *a = if damping == 1. {
+                    b
+                } else {
+                    *a + (b - *a) * damping
+                };
             }
         }
         Err(format!(

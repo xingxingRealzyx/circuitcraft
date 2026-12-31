@@ -43,6 +43,16 @@ impl Line<'_> {
         self.words[0].as_bytes()[0].to_ascii_lowercase()
     }
 
+    fn control_index(&self) -> Option<usize> {
+        match self.prefix() {
+            b'h' | b'f' => Some(3),
+            b'e' | b'g' if self.words.len() == 8 && self.words[3..6] == ["VALUE", "I", "("] => {
+                Some(6)
+            }
+            _ => None,
+        }
+    }
+
     // The model token, when present, immediately follows the terminal list.
     fn shape(&self) -> (usize, bool) {
         match self.prefix() {
@@ -50,7 +60,9 @@ impl Line<'_> {
             b'q' => (3, true),
             b'm' | b's' => (4, true),
             b'a' => (5, true),
-            b'e' | b'g' if self.behavioral.is_some() => (2, false),
+            b'e' | b'g' if self.behavioral.is_some() || self.control_index().is_some() => {
+                (2, false)
+            }
             b'e' | b'g' | b't' => (4, false),
             _ => (2, false),
         }
@@ -202,11 +214,11 @@ impl<'a> Scope<'a> {
                 }
                 continue;
             }
-            if matches!(line.prefix(), b'h' | b'f')
-                && (w.len() != 5
-                    || !w[3].starts_with(['v', 'V'])
-                    || !valid(w[3])
-                    || !self.names.contains(&w[3].to_ascii_lowercase()))
+            if let Some(i) = line.control_index()
+                && (w.len() != i + 2
+                    || !w[i].starts_with(['v', 'V'])
+                    || !valid(w[i])
+                    || !self.names.contains(&w[i].to_ascii_lowercase()))
             {
                 return Err(
                     line.error("F/H requires an independent voltage source in the same scope")
@@ -385,7 +397,7 @@ impl Output {
                 } else if i <= count {
                     self.write(&node(word))?;
                 } else {
-                    if matches!(line.prefix(), b'h' | b'f') && i == 3 {
+                    if line.control_index() == Some(i) {
                         self.write("V:")?;
                         self.write(path)?;
                     }

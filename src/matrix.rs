@@ -60,6 +60,10 @@ enum Storage {
 }
 
 pub(crate) struct Matrix {
+    // Empty for the usual absolute solve. In a shifted Newton solve
+    // x = origin + dx, every ordinary stamp contributes -A*origin to
+    // the RHS. Storage elements supply known differences directly.
+    pub(crate) origin: Vec<C>,
     transposed: bool,
     storage: Storage,
     n: usize,
@@ -73,6 +77,7 @@ impl Matrix {
         Self {
             storage: Storage::Real(real::Real::new(info.unknowns)),
             n: info.unknowns,
+            origin: Vec::new(),
             transposed: false,
         }
     }
@@ -83,7 +88,7 @@ impl Matrix {
         reuse: &Reuse,
     ) -> Result<Vec<C>, String> {
         if let Storage::Real(r) = self.storage {
-            r.solve(labels, cache, reuse)
+            r.solve(labels, cache, reuse, !self.origin.is_empty())
         } else {
             self.solve(labels, cache)
         }
@@ -98,6 +103,7 @@ impl Matrix {
         Self {
             storage,
             n,
+            origin: Vec::new(),
             transposed: false,
         }
     }
@@ -113,6 +119,14 @@ impl Matrix {
     }
 
     pub fn add(&mut self, row: usize, col: usize, value: impl Into<C>) {
+        let value = value.into();
+        if col < self.n && !self.origin.is_empty() {
+            self.rhs(row, -self.origin[col] * value);
+        }
+        self.increment(row, col, value);
+    }
+    /// Coefficient already expressed in terms of the Newton increment.
+    pub fn increment(&mut self, row: usize, col: usize, value: impl Into<C>) {
         if row == 0 || col == 0 {
             return;
         }

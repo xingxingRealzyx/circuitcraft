@@ -13,17 +13,22 @@ _LATCH = [
     "Rov ov g 1T", "Rtimer timer g 1T",
     # The 100 uA test current measures R_ILM. V(ilm) is an internal proxy.
     "Itest g ilm 100u",
-    "Eon run g VALUE={IF(V(en)>1.2,IF(V(memory)<0.5,1,0),0)}",
+    # State storage gives independent UVP and EN rising/falling thresholds.
+    "Cvalid valid g 1n", "Rvalid valid g 1T",
+    "Gvalid g valid VALUE={IF(V(vin)<2.42,-V(valid)/1k,IF(V(vin)>2.53,(1-V(valid))/1k,0))}",
+    "Cenable ena g 1n", "Renable ena g 1T",
+    "Genable g ena VALUE={IF(V(en)<1.09,-V(ena)/1k,IF(V(en)>1.2,(1-V(ena))/1k,0))}",
+    "Eon run g VALUE={IF(V(valid)>.5,IF(V(ena)>.5,IF(V(memory)<.5,1,0),0),0)}",
     "Gdv g dv VALUE={IF(V(run)>0.5,LIMIT((6-V(dv))/1k,0,2u),-V(dv)/1k)}",
     "Rdv dv g 1T",
     "Rgate run gate 1k", "Cgate gate g 5n",
-    "Epath amps g VALUE={LIMIT(V(gate),0,1)*LIMIT((MIN(V(vin),MIN(5.7,V(dv)))-V(vo))/.028,0,.3334/MAX(.001,V(ilm)))}",
+    "Epath amps g VALUE={LIMIT(V(gate),0,1)*LIMIT((MIN(V(vin),MIN(5.74,V(dv)))-V(vo))/.0283,0,.3334/MAX(.001,V(ilm)))}",
     "Gpass vin vo amps g 1",
     # Thermal analogy, 1 V/K, 1 A/W, 25 C ambient. Cth is a test parameter.
     "Gheat g rise VALUE={MAX(0,V(amps)*V(vin,vo))}",
     "Rth rise g 41.7", "Cth rise g 22u",
     "Cmem memory g 1n", "Rmem memory g 1T",
-    "Gmem g memory VALUE={IF(V(rise)>129,(1-V(memory))/1k,IF(V(rise)<119,IF(V(en)<.4,-V(memory)/1k,0),0))}",
+    "Gmem g memory VALUE={IF(V(rise)>129,(1-V(memory))/1k,IF(V(rise)<119,IF(MIN(V(en)-.45,V(vin)-.001)<0,-V(memory)/1k,0),0))}",
     # Hysteretic PGTH with inrush interlock. RC response approximates deglitch.
     "Cok ok g 17n", "Rok ok g 1T",
     "Gok g ok VALUE={IF(V(run)<.5,-V(ok)/1k,IF(V(pgth)<1.09,-V(ok)/1k,IF(V(pgth)>1.2,IF(V(dv)>5,(1-V(ok))/1k,0),0)))}",
@@ -105,6 +110,14 @@ CASES = {
         notes="Engineering VCOMP approximation for settled inputs. TI TPS2121_TRANS has unresolved convergence issues.",
     ),
 }
+
+# The same passive network with a second, independent fault-clear path.
+CASES["power_cycle"] = dict(CASES["latch"], lines=_LATCH + [
+    "V1 in 0 PWL(0 0 100u 5 32000u 5 32500u 7 34500u 7 35000u 5 "
+    "43000u 5 43020u 1.5 43500u 1.5 43520u 5 46000u 5 46020u 0 47000u 0 47020u 5)",
+    "Ven en 0 PWL(0 0 200u 0 210u 3.3)",
+    *CASES["latch"]["lines"][len(_LATCH)+2:],
+])
 
 # Keep this trial separate. Convergence or missing current observability cannot
 # be repaired by silently substituting the engineering model.
@@ -188,7 +201,7 @@ def _usb(w):
                 overload_v=w.limits("out", 4500, 18000), recovered_v=w.limits("out", 19500, 35000))
 
 
-def _latch(w):
+def _latch(w, cycle=False):
     ok = w.within
     pg = w.edges("pg", 1.65, 300, 75000)
     trip = w.edges("out", .1, 38000, 46000)
@@ -212,6 +225,20 @@ def _latch(w):
         and ok("out", 55000, 55500, 1.55, 1.75) and ok("out", 73000, 75000, 4.95, 5.01)
         and ok("V1", 73000, 75000, -.51, -.49) and ok("pg", 73000, 75000, 3.1, 3.4),
     )
+    if cycle:
+        criteria.pop("partial_toggle")
+        criteria.pop("full_reset")
+        criteria["brownout"] = (ok("in", 43100, 43400, 1.49, 1.51)
+                                and ok("in", 43600, 46000, 4.99, 5.01))
+        criteria["remains_latched"] = (ok("en", 41000, 75000, 3.2, 3.4)
+                                       and ok("out", 40000, 47000, -.05, .05)
+                                       and ok("V1", 43600, 46000, -.001, .001))
+        criteria["full_cycle"] = (ok("in", 46100, 46900, -.01, .01)
+                                   and ok("in", 47100, 75000, 4.99, 5.01)
+                                   and ok("out", 55000, 55500, 1.55, 1.75)
+                                   and ok("out", 73000, 75000, 4.95, 5.01)
+                                   and ok("V1", 73000, 75000, -.51, -.49)
+                                   and ok("pg", 73000, 75000, 3.1, 3.4))
     return dict(criteria=criteria, pg_edges_us=pg, limit_a=[-high, -low],
                 clamp_v=w.limits("out", 33000, 34000), model_trip_us=trip[0] if len(trip) == 1 else None,
                 after_partial_toggle_v=w.limits("out", 43600, 46000), reset_v=w.limits("out", 73000, 75000))
@@ -247,7 +274,7 @@ def measure(key, columns):
     if key != "mux_vendor" and key not in CASES:
         raise ValueError("unknown protection fixture")
     case = MUX_VENDOR if key == "mux_vendor" else CASES[key]
-    evaluator = {"usb": _usb, "latch": _latch, "mux": _mux, "mux_vendor": _mux}[key]
+    evaluator = {"usb": _usb, "latch": _latch, "power_cycle": lambda w: _latch(w, True), "mux": _mux, "mux_vendor": _mux}[key]
     report = evaluator(_Trace(case, columns))
     report["status"] = "PASS" if all(report["criteria"].values()) else "FAIL"
     return report

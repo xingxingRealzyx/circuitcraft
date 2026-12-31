@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise five power devices with candidate and independent engineering models."""
+"""Exercise power devices with candidate and independent engineering models."""
 import argparse
 import math
 import concurrent.futures
@@ -13,6 +13,8 @@ from check_library_passives import require
 from check_power_tree import PIN, APPS_SHA
 from power_devices import CASES, bind, decks, measure
 from power_metrics import LIMITS
+from power_extended import add_feedforward, feedforward
+from power_precision import envelope, reference_check, transition_control
 import check_tps62162_startup as ref
 from power_run import arguments, bindings, binaries, save, solve
 from power_waveforms import compare, read_raw
@@ -52,7 +54,7 @@ def verdict(key, runs, deltas):
         return "FAIL"
     if CASES[key]["basis"] != "vendor":
         return "ENGINEERING_PASS"
-    rail = 3.3 if key in ("transition", "buck") else 5.
+    rail = CASES[key].get("rail", 3.3 if key in ("transition", "buck") else 5.)
     if any(d["out"]["rms"] > LIMITS["grid_rms_fraction"] * rail
            or d["out"]["max_abs"] > LIMITS["grid_peak_fraction"] * rail for d in deltas.values()):
         return "FUNCTION_ONLY"
@@ -60,20 +62,31 @@ def verdict(key, runs, deltas):
 
 
 def experiment(args, key, identity, model):
-    folder = args.out/key
+    variant = key == "dual_switch" and getattr(args, "feedforward", False)
+    folder = args.out/("dual_switch_c7" if variant else key)
     folder.mkdir(mode=0o700)
     c = CASES[key]
     steps = c.get("reference_ns", [c["step_ns"], c["step_ns"]/2])
     runs, deltas = {}, {}
-    native = None
+    native = coarse = None
+    agreement = None
     for engine, step in zip(("native", "reference", "fine"), (c["step_ns"], *steps)):
         request, deck = decks(key, model, step)
+        if variant:
+            request, deck = add_feedforward(request, deck)
         try:
             if engine == "native":
+                if key == "transition" and getattr(args, "precision", False):
+                    request["gear_control"] = transition_control()
                 columns, record = solve(args.bin, request, folder/"native.json", c["stop_us"], step)
                 native = columns
             else:
                 columns, record = reference(args.ngspice, c, model, deck, step, folder/(engine+".raw"))
+                if c["basis"] == "vendor":
+                    if engine == "reference":
+                        coarse = {k: columns[k] for k in ("time", "out")}
+                    elif coarse:
+                        agreement = reference_check(coarse, columns, c.get("rail", 3.3 if key in ("transition", "buck") else 5.))
                 if native:
                     deltas[engine] = compare(native, columns)
             runs[engine] = dict(record, metrics=measure(key, columns))
@@ -82,6 +95,16 @@ def experiment(args, key, identity, model):
             runs[engine] = dict(error=str(exc)[:400])
         print(key, engine, runs[engine].get("error", "complete"), flush=True)
     result = dict(identity, runs=runs, deltas=deltas, outcome=verdict(key, runs, deltas))
+    if agreement is not None:
+        result["reference_comparison"] = agreement
+        if result["outcome"] == "VENDOR_PASS" and not agreement["repeatable"]:
+            result["outcome"] = "FUNCTION_ONLY"
+    if variant:
+        result["template_changed"] = False
+        if result["outcome"] == "VENDOR_PASS":
+            result["outcome"] = "VARIANT_PASS"
+    if key == "transition":
+        result["envelope"] = envelope(runs)
     save(folder/"report.json", result)
     return result
 
@@ -90,16 +113,27 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--ngspice", type=Path, required=True)
     ap.add_argument("--case", action="append", choices=CASES)
+    ap.add_argument("--feedforward", action="store_true",
+                    help="try an independent TPS63020 C7 variant, excluded from vendor_pass")
+    ap.add_argument("--precision", action="store_true",
+                    help="tighten LTE, comparator events and transition windows on TPS63070")
     ap.add_argument("--jobs", type=int, choices=range(1, 5), default=2)
     args = arguments(ap)
     apps, inspect = bindings(args.library, args.sdk)
     keys = args.case or list(CASES)
     require(len(set(keys)) == len(keys), "duplicate case")
+    if getattr(args, "precision", False):
+        require("transition" in keys, "--precision requires the transition case")
+    if getattr(args, "feedforward", False):
+        require(keys == ["dual_switch"], "use --feedforward with --case dual_switch only")
     bound = {}
     results = {}
     for key in keys:
         try:
-            bound[key] = bind(key, args.library, args.vendor_dir, apps, inspect)
+            identity, model = bind(key, args.library, args.vendor_dir, apps, inspect)
+            if getattr(args, "feedforward", False):
+                identity["variant"] = feedforward(inspect)
+            bound[key] = (identity, model)
         except FileNotFoundError as exc:
             results[key] = dict(outcome="MISSING", error=str(exc))
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.jobs) as pool:

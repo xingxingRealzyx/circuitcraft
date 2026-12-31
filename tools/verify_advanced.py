@@ -51,6 +51,17 @@ def verify(binary, matrix):
         rows[path].update(status=status, violations=expected, peak_v=result["peak_v"],
                           peak_a=result["peak_current_a"], steady=steady)
 
+    path = "power/buck-energy"
+    result = run("periodic", path)
+    power = result["power"]
+    require(result["status"] == "within_limits" and not result["violations"]
+            and result["sampling"] == "accepted_gear_steps" and result["diagnostics"]["window_steps"][0] > 0
+            and power["status"] == "balanced" and abs(power["efficiency"] - .95985) < .0005
+            and abs(power["balance_residual_w"]) < .001 and power["integration_delta_w"] < .001
+            and set(power["losses_w"]) == {"Rcu", "Rser", "S1", "S2"}
+            and abs(power["total_loss_w"] - .1206) < .001, f"{path}: energy or sampling")
+    rows[path].update(status=result["status"], power=power)
+
     for path, count, passed in (("power/noise", 4, 2), ("power/temperature", 6, 6),
                                 ("power/active-study", 8, 6),
                                 ("power/active-study-30m", 8, 8)):

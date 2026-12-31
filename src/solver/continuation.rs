@@ -4,11 +4,13 @@ use super::{C, Kind, Matrix, Mode, Solver};
 
 #[derive(Clone, Copy)]
 pub(super) struct BiasAssist {
+    pub(super) cold: bool,
     pub(super) scale: f64,
     pub(super) gmin: f64,
 }
 impl BiasAssist {
     pub(super) const OFF: Self = Self {
+        cold: false,
         scale: 1.,
         gmin: 0.,
     };
@@ -63,12 +65,17 @@ impl Solver<'_> {
             let mut x = seed.to_vec();
             let stages = if ramp { 16 } else { 1 };
             let source = (1..=stages).map(|k| BiasAssist {
+                cold: false,
                 scale: k as f64 / stages as f64,
                 gmin: 1e-3,
             });
             let remove = [1e-4, 1e-5, 1e-6, 1e-8, 1e-10, 1e-12, 0.]
                 .into_iter()
-                .map(|gmin| BiasAssist { scale: 1., gmin });
+                .map(|gmin| BiasAssist {
+                    cold: false,
+                    scale: 1.,
+                    gmin,
+                });
             let mut complete = true;
             for stage in source.chain(remove) {
                 match self.newton(mode, &x, stage) {
@@ -82,6 +89,29 @@ impl Solver<'_> {
             }
             if complete {
                 return Ok(x);
+            }
+        }
+        if !self.behaviors.is_empty() && self.nonlinear.iter().any(|e| matches!(e.kind, Kind::D(_)))
+        {
+            // A stiff diode can limit the entire update to microvolts,
+            // preventing the behavioral controls from ever switching to
+            // their correct startup state. Let those controls settle using
+            // only a weak temporary path through each diode. Neither the
+            // trial conductance nor the node shunts are accepted.
+            let assist = BiasAssist {
+                cold: true,
+                gmin: 1e-12,
+                scale: 1.,
+            };
+            let mut x = seed.to_vec();
+            for i in 0..12 {
+                match self.linearize(mode, &x, i == 0, false, assist) {
+                    Ok(next) => x = next,
+                    Err(_) => return Err(last),
+                }
+            }
+            if let Ok(point) = self.newton(mode, &x, BiasAssist::OFF) {
+                return Ok(point);
             }
         }
         Err(last)
@@ -139,6 +169,7 @@ mod tests {
                     Mode::Bias,
                     &x,
                     BiasAssist {
+                        cold: false,
                         scale: 0.5,
                         gmin: 0.,
                     },

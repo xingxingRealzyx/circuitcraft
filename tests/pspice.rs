@@ -198,3 +198,37 @@ fn malformed_tables_polynomials_and_controls_fail_even_when_unused() {
         assert!(check(&deck).is_err(), "accepted {body}");
     }
 }
+
+#[test]
+fn paired_poly_and_direct_current_probes_preserve_local_names_and_polarity() {
+    let deck = "sensors
+Vtest in 0 DC 2 AC 1
+X1 in a b y sensor
+X2 in c d z sensor
+.subckt sensor p a b m
+Vprobe p n 0
+R1 n 0 1k
+Eread a 0 VALUE={ I( vPROBE ) }
+Gread 0 b VALUE {I(Vprobe)}
+R2 b 0 1k
+Emul m 0 POLY(2) (a,0) (b,0) 0 0 0 0 1
+.ends
+.op
+.ac lin 1 100 100
+.end";
+    for backend in BACKENDS {
+        let r = solve_with_backend(deck, backend).unwrap();
+        let [A::Op { data: dc }, A::Ac { data: ac, .. }] = r.analyses.as_slice() else {
+            panic!()
+        };
+        close(dc.voltages_v["a"][0], 0.002);
+        close(dc.voltages_v["d"][0], 2.);
+        close(dc.voltages_v["y"][0], 0.004);
+        close(ac.voltages_v["z"][0][0], 0.004);
+        close(dc.currents_a["G:X1:Gread"][0], 0.002);
+    }
+    for bad in ["I(Vtest)", "I(Vprobe,R1)", "I(R1)", "I(Vprobe)+1"] {
+        assert!(check(&deck.replace("I(Vprobe)", bad)).is_err());
+    }
+    assert!(check(&deck.replace("(a,0)", "(a,0,0)")).is_err());
+}

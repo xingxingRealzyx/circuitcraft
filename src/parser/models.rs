@@ -111,6 +111,16 @@ pub(super) fn element_at(
         }
         (b'v', _) => Kind::V(source(args, 'v')?),
         (b'i', _) => Kind::I(source(args, 'a')?),
+        (kind @ (b'e' | b'g'), ["VALUE", "I", "(", control, ")"])
+            if control.starts_with(['v', 'V']) && identifier(control) =>
+        {
+            Kind::CurrentControlled {
+                voltage: kind == b'e',
+                control: control.to_string(),
+                index: 0,
+                gain: 1.,
+            }
+        }
         (b'g', [plus, minus, gain]) => Kind::G {
             plus: node(plus)?,
             minus: node(minus)?,

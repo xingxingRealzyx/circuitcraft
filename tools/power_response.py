@@ -81,6 +81,8 @@ def choose(metrics):
 
 def crossings(points):
     """Flag ambiguous, rising or absent unity crossings instead of guessing phase margin."""
+    if len(points) < 2 or points[0]["db"] <= 0. or points[-1]["db"] >= 0.:
+        return None
     hits = []
     for a, b in zip(points, points[1:]):
         y, z = a["db"], b["db"]
@@ -97,7 +99,55 @@ def crossings(points):
     return hits[0] if len(hits) == 1 and hits[0]["falling"] else None
 
 
-def loop(positive, negative, drive_mv):
+def gain_crossings(points):
+    """Find every observable odd-180° crossing of the unwrapped phase.
+
+    A marker that just touches the target, a flat interval or a sample
+    at either endpoint is ambiguous. Do not extrapolate through it.
+    """
+    hits = []
+    for i, a in enumerate(points):
+        require(a["hz"] > 0 and all(math.isfinite(a[k]) for k in ("hz", "deg", "db"))
+                and (i == 0 or a["hz"] > points[i-1]["hz"]), "invalid frequency sweep")
+    for i, a in enumerate(points):
+        phase = a["deg"]
+        target = 180. + 360.*round((phase-180.)/360.)
+        if phase == target:
+            if i == 0 or i == len(points)-1 or (points[i-1]["deg"]-target)*(points[i+1]["deg"]-target) >= 0.:
+                return None
+            hits.append(dict(hz=a["hz"], gain_margin_db=-a["db"], phase_deg=target))
+        if not i:
+            continue
+        b = points[i-1]
+        span = phase-b["deg"]
+        if abs(span) >= 180.:
+            return None
+        if (b["deg"]-target)*(phase-target) < 0:
+            f = (target-b["deg"])/span
+            hz = math.exp((1-f)*math.log(b["hz"])+f*math.log(a["hz"]))
+            hits.append(dict(hz=hz, gain_margin_db=-((1-f)*b["db"]+f*a["db"]), phase_deg=target))
+    return hits
+
+
+def margins(points):
+    """Screen measured margins without assuming phase outside the band."""
+    require(len(points) >= 2, "too few return-ratio measurements")
+    hits = gain_crossings(points)
+    consistent = all(0 <= p["injection_error"] < .02 and 0 <= p["repeat_error"] < .15 for p in points)
+    unity = crossings(points) if consistent else None
+    if not consistent:
+        hits = None
+    gm = min((h["gain_margin_db"] for h in (hits or [])), default=None)
+    reason = ("not_repeatable" if not consistent else "ambiguous" if hits is None else
+              "outside_band_or_absent" if not hits else "measured")
+    passed = (unity is not None and 45 <= unity["phase_margin_deg"] < 180
+              and hits is not None and (gm is None or gm >= 6))
+    return dict(points=points, unity=unity, repeatable=consistent, phase_crossings=hits,
+                gain_margin_db=gm, gain_margin_status=reason, screening_pass=passed,
+                both_margins_pass=passed and gm is not None)
+
+
+def loop(positive, negative, drive_mv, frequencies=FREQUENCIES):
     """Differential lock-in between regulator output and high-impedance divider.
 
     Use opposite drives to cancel unforced switching ripple. Compare two
@@ -111,7 +161,10 @@ def loop(positive, negative, drive_mv):
     periods = [window(t, a, b) for a, b in [(.001, .0015), (.0015, .002)]]
     diff = {k: [x-y for x, y in zip(positive[k], negative[k])] for k in ("out", "sense")}
     points = []
-    for hz in FREQUENCIES:
+    require(2 <= len(frequencies) <= 64 and all(isinstance(hz, int) and 0 < hz < 10_000_000
+            and hz % 2000 == 0 for hz in frequencies)
+            and all(x < y for x, y in zip(frequencies, frequencies[1:])), "invalid lock-in frequencies")
+    for hz in frequencies:
         ratios, errors = [], []
         for weights in periods:
             v, u = 0j, 0j
@@ -130,8 +183,4 @@ def loop(positive, negative, drive_mv):
             deg = prev + ((deg-prev+180) % 360) - 180
         points.append(dict(hz=hz, db=20*math.log10(abs(avg)), deg=deg, injection_error=max(errors),
                            repeat_error=abs(ratios[0]-ratios[1])/abs(avg)))
-    cross = crossings(points)
-    consistent = all(p["injection_error"] < .02 and p["repeat_error"] < .15 for p in points)
-    # No extrapolation of phase into the unmeasured band.
-    return dict(points=points, unity=cross if consistent else None, repeatable=consistent, gain_margin_db=None,
-                screening_pass=consistent and cross is not None and 45 <= cross["phase_margin_deg"] < 180)
+    return margins(points)

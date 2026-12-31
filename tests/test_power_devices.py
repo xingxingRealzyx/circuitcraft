@@ -369,6 +369,24 @@ class Verdict(unittest.TestCase):
                     self.assertIn("error", result["runs"]["fine"])
                     self.assertEqual(result["outcome"], "INCOMPLETE")
 
+    def test_c7_success_is_not_a_template_success(self):
+        trace = dict(time=[0., .001], out=[0., 3.3])
+        metrics = dict(status="PASS", criteria=dict(startup=True))
+        with tempfile.TemporaryDirectory() as folder:
+            args = SimpleNamespace(out=Path(folder), bin="native", ngspice="ref", feedforward=True)
+            with patch.object(batch, "solve", return_value=(trace, {})) as native, \
+                    patch.object(batch, "reference", return_value=(trace, {})) as refs, \
+                    patch.object(batch, "measure", return_value=metrics), patch("builtins.print"):
+                result = batch.experiment(args, "dual_switch", {"variant": {"part_id": "C1671"}}, b"* synthetic")
+            self.assertIn("C7 out fb 47p", native.call_args.args[1]["netlist"])
+            self.assertEqual(refs.call_count, 2)
+            for call in refs.call_args_list:
+                self.assertIn(b"C7 out fb 47p", call.args[3])
+            self.assertFalse(result["template_changed"])
+            self.assertEqual(result["outcome"], "VARIANT_PASS")
+            self.assertFalse((args.out / "dual_switch").exists())
+            self.assertTrue((args.out / "dual_switch_c7/report.json").is_file())
+
     def test_missing_model_keeps_other_results_and_only_vendor_passes_count(self):
         with tempfile.TemporaryDirectory() as folder:
             args = SimpleNamespace(library=None, sdk=None, out=Path(folder), jobs=1,

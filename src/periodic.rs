@@ -1,6 +1,9 @@
 //! Forced periodic steady state by transient settling. Compare all MNA states
 //! at successive equal-phase boundaries with repeated, verified forcing.
+mod energy;
+use crate::trace::{GearControl, GearDiagnostics, Integration};
 use crate::{Analysis, Backend, C, Kind, MatrixInfo, Mode, Solver, StepControl};
+pub use energy::Energy;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -8,6 +11,11 @@ use sha2::{Digest, Sha256};
 #[serde(deny_unknown_fields)]
 struct Request {
     netlist: String,
+    #[serde(default)]
+    integration: Integration,
+    gear_control: Option<GearControl>,
+    max_internal_step_s: Option<f64>,
+    power: Option<energy::Ports>,
     period_s: f64,
     voltage: String,
     current: String,
@@ -61,12 +69,31 @@ pub struct Report {
     pub first_90_pct_s: Option<f64>,
     pub last_cycle: Wave,
     pub steady_state: Option<Metrics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub power: Option<Energy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diagnostics: Option<GearDiagnostics>,
 }
 
 // The middle point of each accepted step is a solved half-step. Integrate
 // at that point to avoid interpolating the incoming displacement current
 // across a discontinuity at a source corner.
-fn integral(x: &[f64], t: &[f64], square: bool) -> f64 {
+fn integral(x: &[f64], t: &[f64], square: bool, gear: bool) -> f64 {
+    if gear {
+        return x
+            .windows(2)
+            .zip(t.windows(2))
+            .map(|(s, time)| {
+                let mean = if square {
+                    (s[0] * s[0] + s[1] * s[1]) * 0.5
+                } else {
+                    0.5 * (s[0] + s[1])
+                };
+                mean * (time[1] - time[0])
+            })
+            .sum::<f64>()
+            / (t.last().unwrap() - t[0]);
+    }
     (1..x.len())
         .step_by(2)
         .map(|k| {
@@ -77,13 +104,13 @@ fn integral(x: &[f64], t: &[f64], square: bool) -> f64 {
         / (t.last().unwrap() - t[0])
 }
 
-fn metrics(w: &Wave, target: f64) -> Result<Metrics, String> {
+fn metrics(w: &Wave, target: f64, gear: bool) -> Result<Metrics, String> {
     let v = &w.voltage_v;
     let max = v.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let min = v.iter().copied().fold(f64::INFINITY, f64::min);
-    let mean_v = integral(v, &w.time_s, false);
-    let mean_a = integral(&w.current_a, &w.time_s, false);
-    let rms_a = integral(&w.current_a, &w.time_s, true).sqrt();
+    let mean_v = integral(v, &w.time_s, false, gear);
+    let mean_a = integral(&w.current_a, &w.time_s, false, gear);
+    let rms_a = integral(&w.current_a, &w.time_s, true, gear).sqrt();
     let peak_abs_a = w.current_a.iter().map(|a| a.abs()).fold(0., f64::max);
     if ![
         mean_v,
@@ -263,6 +290,24 @@ pub fn solve_with_backend(input: &str, backend: Backend) -> Result<Report, Strin
     if !periodic_drive || settled_after > (cycles - 3) as f64 * p + 32. * f64::EPSILON * stop {
         return Err("periodic needs a repeating drive and three full periods after the last startup or load edge".into());
     }
+    let gear = r.integration == Integration::Gear;
+    if !gear && (r.gear_control.is_some() || r.max_internal_step_s.is_some()) {
+        return Err("gear_control and max_internal_step_s require Gear".into());
+    }
+    if r.max_internal_step_s
+        .is_some_and(|x| x <= 0. || !x.is_finite())
+    {
+        return Err("max_internal_step_s requires a positive finite step".into());
+    }
+    r.gear_control
+        .as_ref()
+        .unwrap_or(&GearControl::default())
+        .validate(stop, r.max_internal_step_s)?;
+    let mut meter = r
+        .power
+        .as_ref()
+        .map(|ports| energy::Meter::new(&c, ports))
+        .transpose()?;
     let mut control = StepControl::new();
     let mut state = solver.solve(Mode::Bias, &solver.initial())?;
     let mut boundaries = std::collections::VecDeque::from([state.clone()]);
@@ -279,34 +324,38 @@ pub fn solve_with_backend(input: &str, backend: Backend) -> Result<Report, Strin
         voltage_v: vec![],
         current_a: vec![],
     };
-    for pair in time.windows(2) {
-        let (t0, t) = (pair[0], pair[1]);
-        let (next, a) = solver
-            .advance_observed(t0, t, &state, &mut control, |time, x, a| {
-                let u = x[v].re;
-                if first.is_none() && u >= threshold {
-                    first = Some(
-                        previous_t
-                            + (time - previous_t) * ((threshold - previous_v) / (u - previous_v)),
-                    );
+    let mut observe = |t: f64, next: &[C], a: &[C], boundary: bool| -> Result<(), String> {
+        if t == 0. {
+            return Ok(());
+        }
+        {
+            let time = t;
+            let x = next;
+            let u = x[v].re;
+            if first.is_none() && u >= threshold {
+                first = Some(
+                    previous_t
+                        + (time - previous_t) * ((threshold - previous_v) / (u - previous_v)),
+                );
+            }
+            (previous_t, previous_v) = (time, u);
+            accepted_samples += 1;
+            peak = peak.max(u);
+            peak_current_a = peak_current_a.max(a[i].re.abs());
+            if cycle == cycles - 1 {
+                if wave.time_s.len() >= crate::axis::MAX_POINTS {
+                    return Err("periodic last cycle exceeds sample budget".into());
                 }
-                (previous_t, previous_v) = (time, u);
-                accepted_samples += 1;
-                peak = peak.max(u);
-                peak_current_a = peak_current_a.max(a[i].re.abs());
-                if cycle == cycles - 1 {
-                    if wave.time_s.len() >= crate::axis::MAX_POINTS {
-                        return Err("periodic last cycle exceeds sample budget".into());
-                    }
-                    wave.time_s.push(time);
-                    wave.voltage_v.push(u);
-                    wave.current_a.push(a[i].re);
+                if let Some(m) = &mut meter {
+                    m.add(t, next, a, gear, !gear && wave.time_s.len() % 2 == 1);
                 }
-                Ok(())
-            })
-            .map_err(|e| format!("t={t} s: {e}"))?;
-        if (t - (cycle + 1) as f64 * p).abs() <= 32. * f64::EPSILON * stop {
-            (dv, di) = residual(&solver, boundaries.back().unwrap(), &next)?;
+                wave.time_s.push(time);
+                wave.voltage_v.push(u);
+                wave.current_a.push(a[i].re);
+            }
+        }
+        if boundary && (t - (cycle + 1) as f64 * p).abs() <= 32. * f64::EPSILON * stop {
+            (dv, di) = residual(&solver, boundaries.back().unwrap(), next)?;
             stable = if (cycle as f64) * p + 32. * f64::EPSILON * stop >= settled_after
                 && dv <= r.voltage_tolerance_v
                 && di <= r.current_tolerance_a
@@ -317,6 +366,9 @@ pub fn solve_with_backend(input: &str, backend: Backend) -> Result<Report, Strin
             };
             cycle += 1;
             if cycle == cycles - 1 {
+                if let Some(m) = &mut meter {
+                    m.add(t, next, a, gear, false);
+                }
                 wave.time_s.push(t);
                 wave.voltage_v.push(next[v].re);
                 wave.current_a.push(a[i].re);
@@ -326,26 +378,64 @@ pub fn solve_with_backend(input: &str, backend: Backend) -> Result<Report, Strin
             } else if boundaries.len() == 10 {
                 boundaries.pop_front();
             }
-            boundaries.push_back(next.clone());
+            boundaries.push_back(next.to_vec());
         }
-        state = next;
-    }
+        Ok(())
+    };
+    let diagnostics = if gear {
+        Some(solver.gear(
+            &time,
+            r.max_internal_step_s,
+            r.gear_control.as_ref(),
+            true,
+            |t, x, a, end| observe(t, x, &a, end),
+        )?)
+    } else {
+        for pair in time.windows(2) {
+            let (t0, t) = (pair[0], pair[1]);
+            let (next, _) = solver
+                .advance_observed(t0, t, &state, &mut control, |time, x, a| {
+                    observe(time, x, a, time == t)
+                })
+                .map_err(|e| format!("t={t} s: {e}"))?;
+            state = next;
+        }
+        None
+    };
     if boundaries.len() < 4
         || cycle != cycles
-        || wave.time_s.len() < 65
-        || wave.time_s.len().is_multiple_of(2)
+        || wave.time_s.len() < if gear { 33 } else { 65 }
+        || (!gear && wave.time_s.len().is_multiple_of(2))
     {
         return Err("period boundary not resolved on the transient grid".into());
     }
     let drift_detected = drifting(&solver, &boundaries, &r);
-    let (span_v, span_i) = residual(&solver, &boundaries[boundaries.len() - 4], &state)?;
+    let (span_v, span_i) = residual(
+        &solver,
+        &boundaries[boundaries.len() - 4],
+        boundaries.back().unwrap(),
+    )?;
     let steady_state = (stable >= 3
         && !drift_detected
         && span_v <= r.voltage_tolerance_v
         && span_i <= r.current_tolerance_a)
-        .then(|| metrics(&wave, r.target_v))
+        .then(|| metrics(&wave, r.target_v, gear))
         .transpose()?;
+    let power = if steady_state.is_some() {
+        meter.map(|m| m.finish(p)).transpose()?
+    } else {
+        None
+    };
     let mut violations = Vec::new();
+    if let Some(measurement) = &power {
+        if measurement.efficiency.is_none() {
+            violations.push("power_balance");
+        } else if let Some(limit) = r.power.as_ref().and_then(|x| x.min_efficiency)
+            && measurement.efficiency.is_some_and(|v| v < limit)
+        {
+            violations.push("efficiency");
+        }
+    }
     if r.max_peak_v.is_some_and(|limit| peak > limit) {
         violations.push("peak_voltage")
     }
@@ -375,6 +465,7 @@ pub fn solve_with_backend(input: &str, backend: Backend) -> Result<Report, Strin
             && r.max_ripple_v.is_none()
             && r.max_peak_v.is_none()
             && r.max_peak_current_a.is_none()
+            && r.power.is_none()
         {
             "settled"
         } else {
@@ -396,7 +487,13 @@ pub fn solve_with_backend(input: &str, backend: Backend) -> Result<Report, Strin
         period_s: p,
         target_v: r.target_v,
         drift_detected,
-        sampling: "accepted_half_steps",
+        sampling: if gear {
+            "accepted_gear_steps"
+        } else {
+            "accepted_half_steps"
+        },
+        power,
+        diagnostics,
         accepted_samples,
         status,
         violations,

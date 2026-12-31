@@ -58,6 +58,23 @@ impl<'a> Line<'a> {
                 w.truncate(4);
                 let table = w[3].eq_ignore_ascii_case("table");
                 w[3] = if table { "TABLE" } else { "VALUE" };
+                // A direct current probe has the exact same MNA row as a
+                // unity-gain H/F. Retain the user-facing E/G branch name.
+                if !table
+                    && let Some(probe) = head[prefix.len() + 1..].strip_suffix('}')
+                    && let [op, "(", source, ")"] = tokens(probe.trim()).as_slice()
+                    && op.eq_ignore_ascii_case("i")
+                    && source.starts_with(['V', 'v'])
+                {
+                    w.extend(["I", "(", *source, ")"]);
+                    return Ok(Self {
+                        number,
+                        words: w,
+                        expr: vec![],
+                        assignments: Parameters::default(),
+                        behavioral: None,
+                    });
+                }
                 let template = super::behavioral::Template::parse(&head[prefix.len()..], table)?;
                 return Ok(Self {
                     number,
@@ -114,10 +131,15 @@ impl<'a> Line<'a> {
             return Err("missing statement".into());
         }
         if field.starts_with(['E', 'e', 'G', 'g'])
-            && let [_, _, _, keyword, "(", "2", ")", a, b, c, d, coeff @ ..] = words.as_slice()
+            && let [_, _, _, keyword, "(", "2", ")", rest @ ..] = words.as_slice()
             && keyword.eq_ignore_ascii_case("poly")
         {
-            let template = super::behavioral::Template::poly2([a, b, c, d], coeff)?;
+            let (pins, coeff) = match rest {
+                ["(", a, ",", b, ")", "(", c, ",", d, ")", coeff @ ..]
+                | [a, b, c, d, coeff @ ..] => ([*a, *b, *c, *d], coeff),
+                _ => return Err("POLY(2) requires two input pairs".into()),
+            };
+            let template = super::behavioral::Template::poly2(pins, coeff)?;
             words.truncate(4);
             words[3] = "VALUE";
             return Ok(Self {

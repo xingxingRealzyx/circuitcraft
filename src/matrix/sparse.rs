@@ -134,6 +134,73 @@ impl Sparse {
         norm
     }
 
+    // A sub-picosecond charge equation can dwarf its own current
+    // coefficient by 15 or more orders of magnitude. Balance the units
+    // of each column before row scaling and retry the pivot.
+    // Powers of two preserve the significands and no coefficient is
+    // dropped. Repivot, then check the original equations in their
+    // original units. The transient cache never sees the scaled order.
+    pub(super) fn equilibrate(self, labels: &[String]) -> Option<Vec<C>> {
+        let rows: Vec<_> = self.rows.into_iter().map(Row::into_sorted).collect();
+        let mut col_max = vec![0_f64; self.rhs.len()];
+        let mut row_max = Vec::with_capacity(self.rhs.len());
+        for row in &rows {
+            let scale = row.iter().map(|(_, v)| v.norm()).fold(0., f64::max);
+            if scale == 0. || !scale.is_finite() {
+                return None;
+            }
+            row_max.push(scale);
+            for &(j, v) in row {
+                col_max[j] = col_max[j].max(v.norm());
+            }
+        }
+        if col_max.iter().all(|&v| v < 1e12) {
+            return None;
+        }
+        let mut balanced = Self {
+            rows: vec![Row::default(); rows.len()],
+            rhs: self.rhs.clone(),
+        };
+        for v in &mut col_max {
+            if *v == 0. {
+                return None;
+            }
+            *v = 2f64.powi((-0.5 * v.log2()).floor() as i32);
+            if !v.is_finite() {
+                return None;
+            }
+        }
+        for (src, dst) in rows.iter().zip(&mut balanced.rows) {
+            for &(j, v) in src {
+                let a = v * col_max[j];
+                if !a.is_finite() || a == C::ZERO {
+                    return None;
+                }
+                dst.add(j, a);
+            }
+        }
+        let mut x = balanced.solve(labels, &Cache::default()).ok()?;
+        for (v, scale) in x.iter_mut().zip(col_max) {
+            *v *= scale;
+            if !v.is_finite() {
+                return None;
+            }
+        }
+        for (i, row) in rows.iter().enumerate() {
+            let mut r = -self.rhs[i] / row_max[i];
+            let mut norm = r.norm();
+            for &(j, a) in row {
+                let t = (a / row_max[i]) * x[j];
+                r += t;
+                norm += t.norm();
+            }
+            if !r.is_finite() || !norm.is_finite() || r.norm() > 1e-12 + 1e-10 * norm {
+                return None;
+            }
+        }
+        Some(x)
+    }
+
     pub fn solve(self, labels: &[String], cache: &Cache) -> Result<Vec<C>, String> {
         let rows: Vec<_> = self.rows.into_iter().map(Row::into_sorted).collect();
         let mut slot = cache.0.borrow_mut();

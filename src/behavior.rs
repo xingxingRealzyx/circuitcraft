@@ -390,18 +390,43 @@ impl Expr {
         }
     }
 
+    // Linear interpolation is valid for differential probes and weighted
+    // sums. Track *structural* constants, never infer them from a sample.
+    fn affine(&self, id: Id, x: &[Complex64]) -> Option<(f64, bool)> {
+        match self.terms[id] {
+            Term::Literal(v) => Some((v, true)),
+            Term::Voltage(i) => Some((x[i].re, i == 0)),
+            Term::Neg(i) => self.affine(i, x).map(|(v, c)| (-v, c)),
+            Term::Binary(op, i, j) => {
+                let (a, ca) = self.affine(i, x)?;
+                let (b, cb) = self.affine(j, x)?;
+                let v = match op {
+                    Op::Add => a + b,
+                    Op::Sub => a - b,
+                    Op::Mul if ca || cb => a * b,
+                    Op::Div if cb && b != 0. => a / b,
+                    _ => return None,
+                };
+                v.is_finite().then_some((v, ca && cb))
+            }
+            _ => None,
+        }
+    }
+
     // Locate simple comparator boundaries without evaluating inactive IF
     // arms. Nested logic and nonlinear tests retain the adaptive LTE check.
-    pub(crate) fn crossing(&self, x: &[Complex64], y: &[Complex64]) -> Option<f64> {
+    pub(crate) fn crossing(&self, x: &[Complex64], y: &[Complex64], affine: bool) -> Option<f64> {
         let Term::If(test, _, _) = *self.terms.last()? else {
             return None;
         };
         let Term::Binary(Op::Lt | Op::Gt | Op::Ge | Op::Le, l, r) = self.terms[test] else {
             return None;
         };
+        // The common threshold case needs no recursion.
         let read = |k: usize, v: &[Complex64]| match self.terms[k] {
             Term::Voltage(i) => Some(v[i].re),
             Term::Literal(f) => Some(f),
+            _ if affine => self.affine(k, v).map(|z| z.0),
             _ => None,
         };
         let before = read(l, x)? - read(r, x)?;
@@ -423,6 +448,18 @@ impl Expr {
             Term::Neg(i) => -self.value(i, x, v)?,
             Term::Exp(i) => self.value(i, x, v)?.exp(),
             Term::Abs(i) => self.value(i, x, v)?.abs(),
+            // Around zero, forming EXP(u)-1 via two rounded values
+            // loses the signal. Keep the ordinary EXP value in the arena
+            // for the reverse pass, and preserve lazy IF evaluation.
+            Term::Binary(Op::Sub, a, b) => {
+                let left = self.value(a, x, v)?;
+                let right = self.value(b, x, v)?;
+                match (self.terms[a], self.terms[b]) {
+                    (Term::Exp(i), Term::Literal(1.)) => v[i].exp_m1(),
+                    (Term::Literal(1.), Term::Exp(i)) => -v[i].exp_m1(),
+                    _ => left - right,
+                }
+            }
             Term::Binary(op, a, b) => apply(op, self.value(a, x, v)?, self.value(b, x, v)?)?,
             Term::If(test, a, b) => {
                 let selected = if self.value(test, x, v)? != 0. { a } else { b };
@@ -551,6 +588,18 @@ mod tests {
     }
     fn point(x: f64, y: f64) -> [Complex64; 3] {
         [Complex64::from(99.), Complex64::from(x), Complex64::from(y)]
+    }
+
+    #[test]
+    fn small_exponential_differences_preserve_the_signal_and_derivative() {
+        for (text, sign) in [("{EXP(V(x))-1}", 1.), ("{1-EXP(V(x))}", -1.)] {
+            let e = expression(text).unwrap();
+            for v in [1e-20_f64, -1e-20, 0.125] {
+                let (value, gradient) = e.eval(&point(v, 0.)).unwrap();
+                assert_eq!(value, sign * v.exp_m1());
+                assert_eq!(gradient, vec![(1, sign * v.exp())]);
+            }
+        }
     }
 
     #[test]

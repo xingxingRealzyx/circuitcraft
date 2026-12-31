@@ -1,5 +1,7 @@
 # 电源器件、组合工况和闭环复核
 
+本页记录第四批电源验证及后续复测。另见[第五批、收敛复测与功率分析](power-precision.md)及[联合选型](power-optimizer.md)。
+
 本轮验证自有库 R30、M26 中的应用模板。原厂文件由使用者在本机单独提供。绑定在候选区，测试工具不写入发布索引，不从网表取文件名或命令。原模板、额外元件、原厂求解失败和自编工程模型分别记录。通过仿真不能替代器件认证或实板验证。
 
 ## 在本地复现
@@ -13,7 +15,9 @@ cargo build --release --locked --manifest-path "$library/sdk/Cargo.toml"
 work=$(mktemp -d)
 python3 -B tools/check_power_devices.py --bin target/release/circuitcraft \
   --sdk "$library/sdk/target/release/craft-library" --library "$library" \
-  --vendor-dir "$vendor_dir" --ngspice "$ngspice" --out "$work/devices" --jobs 2
+  --vendor-dir "$vendor_dir" --ngspice "$ngspice" --out "$work/devices" --jobs 2 \
+  --case usb --case transition --case buck --case mux_vendor --case latch \
+  --case power_cycle --case mux --case buck_proxy
 python3 -B tools/check_power_corners.py --bin target/release/circuitcraft \
   --sdk "$library/sdk/target/release/craft-library" --library "$library" \
   --vendor-dir "$vendor_dir" --ngspice "$ngspice" --out "$work/corners" --jobs 2
@@ -21,16 +25,16 @@ python3 -B tools/check_power_tree.py --bin target/release/circuitcraft \
   --sdk "$library/sdk/target/release/craft-library" --library "$library" --out "$work/tree"
 ```
 
-在器件库中运行 `tools/stage_ti_p1.py --batch fourth` 可准备四款新增候选，`--batch all` 可准备全部 17 款候选，含组合工况所需的 `TPS63000_TRANS.lib`。传给两个工具的 `--vendor-dir` 也可指向该暂存输出目录。原始文件名和端口要求见下表。仅测试部分器件时，在第一条 Python 命令中重复指定 `--case`。工程模型无需提供原厂文件，仍会检查自有库和模板。
+在器件库中运行 `tools/stage_ti_p1.py --batch fourth` 可准备四款新增候选，`--batch first-fourth` 可准备前四批 17 款候选，`--batch all` 覆盖五批 23 个候选绑定，含组合工况所需的 `TPS63000_TRANS.lib`。传给两个工具的 `--vendor-dir` 也可指向该暂存输出目录。原始文件名和端口要求见下表。仅测试部分器件时，在第一条 Python 命令中重复指定 `--case`。工程模型无需提供原厂文件，仍会检查自有库和模板。
 
 ### 分开读取功能和精度
 
 | 工况 | 对应型号 / 文件 | 本轮结论 |
 | --- | --- | --- |
 | `usb` | TPS2051BDBVR · [SLVM382A](https://www.ti.com/lit/zip/SLVM382A) · `TPS2051B_TRANS.lib` | 5 V 供电、过载、OC、恢复和关断通过。细参考电压 RMS 差 0.063 mV |
-| `transition` | TPS63070RNMR · [SLVMBP8A](https://www.ti.com/lit/zip/SLVMBP8A) · `TPS63070_TRANS.lib` | 3.7 → 2.7 → 3.7 V 功能通过，逐点精度待复核 |
-| `buck` | TPS54302DDCR · [SLVMBL9A](https://www.ti.com/lit/zip/SLVMBL9A) · `TPS54302_TRANS.lib` | 启动偏置矩阵病态，外部对照也未完成 |
-| `mux_vendor` | TPS2121RUXR · [SLVMCO8A](https://www.ti.com/lit/zip/SLVMCO8A) · `TPS2121_TRANS.lib` | 自引用行为源处欠约束，外部对照未完成 |
+| `transition` | TPS63070RNMR · [SLVMBP8A](https://www.ti.com/lit/zip/SLVMBP8A) · `TPS63070_TRANS.lib` | 3.7 → 2.7 → 3.7 V 功能通过，加密后仍未通过逐点对照，参考网格自身也超限 |
+| `buck` | TPS54302DDCR · [SLVMBL9A](https://www.ti.com/lit/zip/SLVMBL9A) · `TPS54302_TRANS.lib` | 已通过偏置，150 µs 预跑完成，长程在约 391.11 µs 牛顿迭代失败 |
+| `mux_vendor` | TPS2121RUXR · [SLVMCO8A](https://www.ti.com/lit/zip/SLVMCO8A) · `TPS2121_TRANS.lib` | 原生已完成 33 ms，供电方向、切换和保持电压未达标 |
 | `latch` | TPS259472LRPWR · [SLVMDJ6A](https://www.ti.com/lit/zip/SLVMDJ6A) | 原件加密，且为系列模型。仅验证自编过压、锁存、复位近似 |
 | `mux` | TPS2121RUXR | 自编选路近似。供电方向符合预期，回切低于 4.75 V |
 | `buck_proxy` | TPS54302DDCR | 自编闭环开关近似。8 V 输入、4.125 Ω 负载，首个稳态窗 3.281 V、约 3.65 mV 峰峰值 |
@@ -40,7 +44,7 @@ python3 -B tools/check_power_tree.py --bin target/release/circuitcraft \
 [保护测试](power-protection.md)详述 USB 过载、电子保险丝、VCOMP 选路和慢斜坡反例。[开关近似](../tools/power_buck.py)采用 0.596 V 参考、5 ms 软启动和 400 kHz，PI 增益、电流反馈和开关边沿属于工程假设。模型含 0.4 Ω 合计导通损耗，未还原内部控制器、跳脉冲、扩频和过温保护。卸载峰值 3.409 V，恢复负载后最低 3.154 V。
 
 - 一次原生稀疏 Gear 瞬态加两次 ngspice 47 参考，三次都检查各自完整波形。原生侧检查输入摘要、探针、采样和积分诊断。外部侧拒绝警告、失败、截断、缺列和越过最大步长的数据。比较时在全部原生时刻插值外部数据，按时间积分误差平方，另存最大绝对差。开关节点边沿计数用于确认活动，不能据此推断实际开关频率。
-- 三次独立功能判据通过且两次输出 RMS 差均不超过该工况的回归限值，才通过功能检查。限值为保护与选路 5 mV、开关近似 10 mV、原厂降压和升降压 30 mV。原厂还要满足[前三批](power-vendors.md)的输出全程 RMS ≤ 额定值的 0.1% 和峰差 ≤ 1%。工程近似单列 `ENGINEERING_PASS`。仅 `VENDOR_PASS` 进入本批完整原件通过清单。
+- 三次独立功能判据通过且两次输出 RMS 差均不超过该工况的回归限值，才通过功能检查。限值为保护与选路 5 mV、开关近似 10 mV、第四批原厂降压和升降压 30 mV，第五批 5 mV。两档参考也做双向插值对照。原厂还要满足[前三批](power-vendors.md)的输出全程 RMS ≤ 额定值的 0.1% 和峰差 ≤ 1%。工程近似单列 `ENGINEERING_PASS`。仅 `VENDOR_PASS` 进入本批完整原件通过清单。
 - TPS63070 原生 69,226 个输出点、3,170,743 个内部接受步。采用梯形积分、KLU、ITL4=200、最大步 12 和 8 ns 的两次对照分别完成 2,450,499 和 2,504,229 点。原生三段均值 3.3405、3.3400、3.3402 V。两组逐点 RMS 差 14.94、11.14 mV，最大差 48.36、29.55 mV，故记为 `FUNCTION_ONLY`。其他步长存在收敛失败。两套求解器的差异需进一步定位。
 - `INCOMPLETE`、`MISSING`、`FUNCTION_ONLY` 或 `FAIL` 都会让批处理返回 1。批次有失败时仍保留逐例结果。自编模型通过不会替换对应原件的状态。库和模型身份不符会拒绝继续。
 

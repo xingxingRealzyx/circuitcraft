@@ -66,6 +66,29 @@ fn initial_storage_fill_and_update_limits_fail_separately() {
 }
 
 #[test]
+fn equilibrating_steep_current_columns_preserves_units_and_rejects_rank_loss() {
+    let matrix = |d: f64| {
+        let mut a = Sparse::new(3);
+        for (i, j, v) in [
+            (1, 1, 1e16),
+            (1, 2, 1.),
+            (1, 3, 6.),
+            (2, 1, 2e16),
+            (2, 2, d),
+            (2, 3, 4. + d * 4.),
+        ] {
+            a.add(i, j, C::from(v));
+        }
+        a
+    };
+    let names = labels(3);
+    assert!(matrix(-1.).solve(&names, &Cache::default()).is_err());
+    let x = matrix(-1.).equilibrate(&names).unwrap();
+    assert!((x[1].re - 2e-16).abs() < 1e-28 && (x[2].re - 4.).abs() < 1e-12);
+    assert!(matrix(2.).equilibrate(&names).is_none());
+}
+
+#[test]
 fn long_rail_fast_path_then_cancellation_and_fill_preserve_column_order() {
     // Initial nonzeros in a long row. The first two corrections are in
     // place, the third cancels, and the fourth introduces new fill.

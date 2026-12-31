@@ -100,7 +100,11 @@ impl Solver<'_> {
                         && p.value(t0) != p.value(t)
                     {
                         limit = limit.min((t - t0) / 8.);
-                        restart = true;
+                        // Pulse corners are in the report axis. Preserve
+                        // the edge sampling cap but reseed the LC estimate
+                        // only when leaving a plateau, not at each sample
+                        // along the same linear segment.
+                        restart |= p.value(t0) == p.low || p.value(t0) == p.high;
                     }
                     let j = src.pwl.partition_point(|p| p.0 <= t0);
                     if j == 0 {
