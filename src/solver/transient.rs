@@ -1,6 +1,10 @@
 //! Independent internal time steps for each transient analysis.
 //! The requested output times and the PWL corners remain hard boundaries.
 use super::{C, GAMMA, History, Kind, Mode, Solver};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 
 const REL_TOL: f64 = 1e-9;
 const VOLT_TOL: f64 = 1e-10;
@@ -10,6 +14,7 @@ const MAX_TRIALS: usize = 1_000_000;
 pub(crate) struct StepControl {
     suggested: f64,
     remaining: usize,
+    shared: Option<Arc<AtomicUsize>>,
 }
 
 impl StepControl {
@@ -19,17 +24,40 @@ impl StepControl {
 
     // The controller restarts at each analysis, but the remaining trial
     // budget is shared by nominal and all variants, including rejected steps.
-    pub fn for_study() -> Self {
+    pub fn for_study(parallel: bool) -> Self {
         Self {
             remaining: 4 * MAX_TRIALS,
+            shared: parallel.then(|| Arc::new(AtomicUsize::new(4 * MAX_TRIALS))),
             ..Self::new()
         }
+    }
+
+    // Only the trial quota is shared. Each worker starts a new step history.
+    pub fn worker(&self) -> Self {
+        Self {
+            suggested: f64::INFINITY,
+            remaining: self.remaining,
+            shared: self.shared.clone(),
+        }
+    }
+
+    fn reserve(&mut self) -> Result<(), &'static str> {
+        const ERROR: &str = "transient integration exceeded the internal step budget";
+        if let Some(counter) = &self.shared {
+            counter
+                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+                .map_err(|_| ERROR)?;
+        } else {
+            self.remaining = self.remaining.checked_sub(1).ok_or(ERROR)?;
+        }
+        Ok(())
     }
 
     pub fn new() -> Self {
         Self {
             suggested: f64::INFINITY,
             remaining: MAX_TRIALS,
+            shared: None,
         }
     }
 }
@@ -238,10 +266,7 @@ impl Solver<'_> {
         let mut now = t0;
         let mut state = previous.to_vec();
         loop {
-            control.remaining = control
-                .remaining
-                .checked_sub(1)
-                .ok_or("transient integration exceeded the internal step budget")?;
+            control.reserve()?;
             let h = control.suggested.min(limit);
             // Snap roundoff-sized remainders to the requested boundary.
             let remaining = t - now;
@@ -396,6 +421,18 @@ impl Solver<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parallel_variants_share_the_nominal_trial_budget() {
+        let mut control = StepControl::for_study(true);
+        control.shared.as_ref().unwrap().store(3, Ordering::Relaxed);
+        control.reserve().unwrap();
+        let (mut a, mut b) = (control.worker(), control.worker());
+        a.reserve().unwrap();
+        b.reserve().unwrap();
+        b.restart();
+        assert!(a.reserve().is_err() && b.reserve().is_err() && control.reserve().is_err());
+    }
 
     #[test]
     fn sparse_fast_lc_must_not_silently_settle() {

@@ -62,7 +62,21 @@ target/release/circuitcraft check-trace examples/power/trace.json
 target/release/circuitcraft trace examples/power/trace.json > target/probes.json
 ```
 
-[请求](../examples/power/trace.json)包含一条瞬态网表、`voltages` 节点列表及 `currents` 元件列表。可省略任一列表，共 1 至 1,024 路。预检检查回流路径、矩阵和输出规模，解析大小写并拒绝重复、地及内部探针。报告预算按探针数与时间点数的乘积计算，最多 200 万个值。输出最多 10 万个时间点。默认 TR-BDF2 最多试步 100 万次，选用 [Gear](gear.md) 时为 600 万次。全电路状态仍参与求解。报告含 `check`、`time_s`、`voltages_v` 和 `currents_a`。Rust 入口为 `circuitcraft::trace::{check, solve, check_with_backend, solve_with_backend}`。默认选择性报告与完整报告使用相同的 TR-BDF2 流程。只有 `trace` 支持选择 Gear。偏置电感和损耗支路另见[磁性元件](magnetics.md)。
+[请求](../examples/power/trace.json)包含一条瞬态网表、`voltages` 节点列表及 `currents` 元件列表。可省略任一列表，共 1 至 1,024 路。预检检查回流路径、矩阵和输出规模，解析大小写并拒绝重复、地及内部探针。报告预算按探针数与时间点数的乘积计算，最多 200 万个值。输出最多 10 万个时间点。默认 TR-BDF2 最多试步 100 万次，选用 [Gear](gear.md) 时为 600 万次。全电路状态仍参与求解。报告含 `check`、`time_s`、`voltages_v` 和 `currents_a`。Rust 入口为 `circuitcraft::trace::{check, solve, check_with_backend, solve_with_backend}`。默认选择性报告与完整报告使用相同的 TR-BDF2 流程。`trace` 与 `periodic` 均可选 Gear，`check-trace` 可做选择性瞬态预检。偏置电感和损耗支路另见[磁性元件](magnetics.md)。
+
+### 限定记录时段与抽样间隔
+
+[长瞬态示例](../examples/analog/long-trace.json)让 RC 电路先进入稳态，只记录 220 至 250 ms，观察 230 ms 附近的电源跌落。网表采用 `.tran 1u 250m`，在请求顶层增加 `"capture": {"start_s": 0.22, "end_s": 0.25, "stride": 200}`。
+
+```sh
+target/release/circuitcraft check-trace examples/analog/long-trace.json
+target/release/circuitcraft trace examples/analog/long-trace.json > target/long-trace.json
+```
+
+- `start_s` 和 `end_s` 的单位是秒，默认从零到 `.tran` 终点。区间须在仿真范围内，至少覆盖两个网格点。包含恰好落在边界上的点，边界落在网格之间时不插值。
+- `stride` 默认为 1，必须是正整数。从区间首点开始，每隔指定点数取样，另保留区间末点。网格包括激励折点和传输线首程到达时刻，时间间隔可能不等。读波形时使用 `time_s`。
+- 示例的 `check.grid_samples` 为 250,001，`check.samples` 为 151。报告中的 `extrema` 按 `V(out)`、`I(C1)` 等探针名列出 `min`、`max` 和对应的 `min_time_s`、`max_time_s`。统计覆盖记录区间内抽样前的全部网格点，包括未输出的点。例如输出电压在约 230.058 ms 低至 3.179 V。网格之间的内部积分步不计入极值。检查窄尖峰时应缩小 `.tran` 步长复算。
+- 省略 `capture` 时沿用 10 万点上限及原报告格式。启用后完整网格最多 100 万点，输出仍限 10 万点、200 万个探针值。激励折点、传输线历史和内部试步另有限额。求解从偏置开始，一直推进至 `.tran` 终点。缩短记录区间或增大 `stride` 可节约报告内存，无法降低积分要求。预检通过后仍可能因拒绝试步或细分过多而超出预算。
 
 ## 支持的建模语法
 

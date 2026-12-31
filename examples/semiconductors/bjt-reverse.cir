@@ -1,0 +1,13 @@
+Reverse-active bipolar amplifier, 27 C, synthetic transport model
+VCC rail 0 2
+VIN drive 0 DC .82 AC 1 PWL(0 .82 10n .55 40n .85 70n .85 100n .55 130n .55)
+RB drive b 100
+RE rail out 22
+VSENSE 0 col 0
+Q1 col b out np
+.model np NPN(IS=1f BF=120 BR=4 IKF=10m IKR=5m TF=1.5n TR=4n CJE=3p CJC=1p)
+.op
+.dc VIN .55 .90 .005
+.ac dec 10 1k 1g
+.tran 100p 130n
+.end

@@ -10,12 +10,20 @@ fn check_count(count: f64) -> Result<(), String> {
 }
 
 pub(crate) fn sweep(start: f64, stop: f64, step: f64) -> Result<Vec<f64>, String> {
+    sweep_bounded(start, stop, step, MAX_POINTS)
+}
+
+fn sweep_bounded(start: f64, stop: f64, step: f64, limit: usize) -> Result<Vec<f64>, String> {
     let intervals = (stop - start) / step;
     if step == 0.0 || intervals < 0.0 || (start != stop && start + step == start) {
         return Err("invalid sweep step or direction".into());
     }
-    check_count(intervals + 1.0)?;
+    // Count the end point with the same tolerance used to snap it below.
+    // For example, 0.0999999 / 1e-7 rounds just above 999_999.
     let tol = 16.0 * f64::EPSILON * intervals.max(1.0);
+    if !intervals.is_finite() || intervals > limit as f64 - 1.0 + tol {
+        return Err(format!("analysis exceeds {limit} points"));
+    }
     let last = (intervals + tol).floor() as usize;
     Ok((0..=last)
         .map(|i| {
@@ -93,16 +101,24 @@ pub(crate) fn noise_frequencies(
 }
 
 pub(crate) fn times(circuit: &Circuit, step: f64, stop: f64) -> Result<Vec<f64>, String> {
+    bounded_times(circuit, step, stop, MAX_POINTS)
+}
+
+pub(crate) fn bounded_times(
+    circuit: &Circuit,
+    step: f64,
+    stop: f64,
+    limit: usize,
+) -> Result<Vec<f64>, String> {
     if step <= 0.0 || stop <= 0.0 {
         return Err("transient step and stop must be positive".into());
     }
-    let mut axis = sweep(0.0, stop, step)?;
-    axis.push(stop);
-    let base = axis.len();
+    let mut axis = sweep_bounded(0.0, stop, step, limit)?;
+    let mut edges = Vec::new();
     // Always land on source breakpoints, including ramps shorter than a time step.
     for e in &circuit.elements {
         if let Kind::V(s) | Kind::I(s) = &e.kind {
-            s.corners(stop, &mut axis)?;
+            s.corners(stop, &mut edges)?;
         }
     }
     // Resolve incident edges at the far port of each distinct line.
@@ -117,7 +133,7 @@ pub(crate) fn times(circuit: &Circuit, step: f64, stop: f64) -> Result<Vec<f64>,
         .collect();
     delays.sort_unstable_by(f64::total_cmp);
     delays.dedup();
-    let corners = axis.len();
+    let corners = edges.len();
     for delay in delays {
         if stop / delay > 1_000_000. {
             return Err("transmission line exceeds integration budget".into());
@@ -125,20 +141,26 @@ pub(crate) fn times(circuit: &Circuit, step: f64, stop: f64) -> Result<Vec<f64>,
         if delay >= stop {
             continue;
         }
-        if axis.len() + corners - base + 1 > 4 * MAX_POINTS {
+        if edges.len() + corners + 1 > 4 * MAX_POINTS {
             return Err("too many delayed breakpoints".into());
         }
-        axis.push(delay);
-        for k in base..corners {
-            let t = axis[k] + delay;
+        edges.push(delay);
+        for k in 0..corners {
+            let t = edges[k] + delay;
             if t < stop {
-                axis.push(t)
+                edges.push(t)
             }
         }
     }
-    axis.sort_unstable_by(f64::total_cmp);
+    axis.push(stop);
+    if !edges.is_empty() {
+        axis.extend(edges);
+        axis.sort_unstable_by(f64::total_cmp);
+    }
     axis.dedup_by(|a, b| (*a - *b).abs() <= 16.0 * f64::EPSILON * a.abs().max(b.abs()));
     *axis.last_mut().unwrap() = stop;
-    check_count(axis.len() as f64)?;
+    if axis.len() > limit {
+        return Err(format!("analysis exceeds {limit} points"));
+    }
     Ok(axis)
 }

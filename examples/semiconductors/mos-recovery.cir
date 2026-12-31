@@ -1,0 +1,11 @@
+NMOS body-diode commutation, gate and source shorted, synthetic model
+VIN drive 0 DC -1 AC 1 PWL(0 -1 20n -1 24n 1 100n 1 104n -1 160n -1)
+R1 drive tap 100
+VSENSE tap out 0
+M1 out 0 0 0 nf
+.model nf NMOS(VTO=2 KP=100u IS=2p N=1.2 CBD=5p PB=0.8 MJ=.4 TT=8n)
+.op
+.dc VIN -1 1 .025
+.ac dec 10 100k 1g
+.tran 200p 160n
+.end

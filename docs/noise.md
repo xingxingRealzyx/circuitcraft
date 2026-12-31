@@ -93,6 +93,7 @@ D、Q、M 的 KF 默认 0，AF 默认 1。MOS 的 KF 大于零时必须给出 TO
 - `zero_gain` 表示某个采样点的增益幅值不超过 1e−15。该点的输入等效密度和整段输入有效值均为 `null`，保留输出结果及其他点的输入密度。
 - `single_point` 表示积分带宽为零。此时读取频谱密度，有效值为 0，输入等效量仍受增益限制。
 - `opamp_noise_unspecified` 表示有运放同时缺少有效的 EN 与 IN。部分参数省略时也应核实实际器件数据。`opamp_saturated` 表示偏置使运放限幅。
+- `mos_weak_inversion_noise_approximation` 表示 [连续反型 MOS](semiconductor-p2.md) 两端均处弱反型，沟道热噪声仍沿用强反型饱和区近似。
 - `mos_triode_approximation` 表示存在工作在线性区的 MOS，所用饱和区热噪声近似可能低估噪声。
 
 [独立解析测试](../tests/noise.rs)覆盖音频放大器、差分抵消、偏置、动态电荷、频率端点与 8,192 个未知量的电阻链。[ngspice 47 对照](noise-reference.md)列出逐频点及积分误差，并解释变增益电路的输入积分差异。

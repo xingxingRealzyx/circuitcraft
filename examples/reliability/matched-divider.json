@@ -1,0 +1,20 @@
+{
+  "netlist": "Matched divider with common process variation\nVIN bus 0 3.3\nR1 bus out 10k TC1=50u\nR2 out 0 10k TC1=55u\n.op\n.end\n",
+  "target": "out",
+  "study": {
+    "kind": "monte_carlo",
+    "parts": [
+      {"reference": "R1", "tolerance_pct": 1},
+      {"reference": "R2", "tolerance_pct": 1}
+    ],
+    "temperatures_c": [-40, 27, 85],
+    "samples": 1024,
+    "seed": 42,
+    "correlation": [[1, 0.9], [0.9, 1]],
+    "workers": 4,
+    "probe": "voltage",
+    "measure": "last",
+    "lower": 1.645,
+    "upper": 1.655
+  }
+}

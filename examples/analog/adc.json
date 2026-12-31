@@ -1,0 +1,24 @@
+{
+  "source": {
+    "kind": "transient",
+    "netlist": "Finite-bandwidth ADC drive and track/hold\n.use analog\nVhi hi 0 3.3\nVin in 0 SIN(1.65 1.45 1250)\nXamp in buf buf hi 0 CC_OP sr=2meg gbw=2meg\nRiso buf adc 100\nCb adc 0 1n\nVclock clk 0 PULSE(0 3.3 0 400n 400n 3200n 15.625u)\nXsh adc clk held 0 CC_TRACK ch=20p ron=100\n.tran 1.953125u 5m\n.end\n",
+    "probe": "voltage",
+    "target": "held",
+    "start_s": 0.0010078125,
+    "stride": 8
+  },
+  "harmonics": {
+    "fundamental_hz": 1250,
+    "max_order": 12
+  },
+  "quality": {
+    "fundamental_hz": 1250,
+    "full_scale_peak": 1.65,
+    "midscale": 1.65,
+    "quantizer_bits": 12,
+    "band_hz": [
+      20,
+      20000
+    ]
+  }
+}

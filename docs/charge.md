@@ -36,13 +36,13 @@ done
 | 二极管阳极到阴极 | CJO = 0 | VJ = 1 | M = 0.5 | TT = 0 |
 | BJT 基极到发射极 | CJE = 0 | VJE = 0.75 | MJE = 0.33 | TF = 0 |
 | BJT 基极到集电极 | CJC = 0 | VJC = 0.75 | MJC = 0.33 | TR = 0 |
-| MOS 衬底与漏极之间 | CBD = 0 | PB = 0.8 | MJ = 0.5 | 未建模 |
+| MOS 衬底与漏极之间 | CBD = 0 | PB = 0.8 | MJ = 0.5 | TT = 0 |
 
 MOS 的 `CBD` 直接设定电容，显式零值也优先。省略时使用模型 `CJ`（F/m²）乘实例 `AD`（m²），两者默认 0。例子中 `CJ=1m AD=4p` 对应 4 fF，前者写在模型卡，后者写在实例行。衬底须与物理源极同网。源极和衬底间没有独立电压差，漏结电容始终连在物理漏极上。体二极管的导通和漏结电容可独立启用。
 
 结电压 v 统一按正偏为正。低于 FC × Vj 时，耗尽电容为 C₀ × (1 − v/Vj)⁻ᵐ，电荷取该函数从 0 到 v 的积分。高于分界点时，用分界点处电容的切线继续积分。电荷、电容和电容的一阶导数连续。扩散电荷取渡越时间乘指数输运电流，BJT 两个结分别使用正向和反向输运电流，不再除以 BF 或 BR。器件翻转时正确映射端口极性。渡越时间是模型参数，开关延迟还取决于驱动和外部电路。
 
-参数名称可对照 ngspice 的[二极管](https://nmg.gitlab.io/ngspice-manual/diodes/diodemodel_d/junctioncapacitanceparameters.html)、[BJT](https://nmg.gitlab.io/ngspice-manual/bjts/bjtmodels_npn_pnp/gummel-poonbjtparameters_incl_modelextensions.html)和 [MOS](https://nmg.gitlab.io/ngspice-manual/mosfets/mosfetmodels_nmos_pmos/ngspicelevel1,2,3and6parameters.html)手册。此处的 Ebers–Moll 模型未覆盖完整 Gummel–Poon 模型的高注入、偏压相关渡越时间及其他效应。
+参数名称可对照 ngspice 的[二极管](https://nmg.gitlab.io/ngspice-manual/diodes/diodemodel_d/junctioncapacitanceparameters.html)、[BJT](https://nmg.gitlab.io/ngspice-manual/bjts/bjtmodels_npn_pnp/gummel-poonbjtparameters_incl_modelextensions.html)和 [MOS](https://nmg.gitlab.io/ngspice-manual/mosfets/mosfetmodels_nmos_pmos/ngspicelevel1,2,3and6parameters.html)手册。开发版支持[可选的 BJT 高注入与基区储荷](semiconductor-p2.md)，未覆盖偏压相关渡越时间等其他效应。
 
 ## MOS 体二极管
 
@@ -57,11 +57,11 @@ MOS 的 `CBD` 直接设定电容，显式零值也优先。省略时使用模型
 
 面积选择与 [ngspice MOS1](https://github.com/ngspice/ngspice/blob/master/src/spicelib/devices/mos1/mos1load.c) 一致。衬底须接物理源极，所以源结两端等电位，`AS` 只参与面积模型选择。沟道反向时，体二极管仍接在原来的物理端口上。
 
-取 σ 为 NMOS 的 +1 或 PMOS 的 −1，正偏电压为 `vf = σ(Vs − Vd)`。设饱和电流为 Is，温度默认为 27 °C，热电压为 VT。流入漏极的体二极管电流为 `−σ Is [exp(vf/VT) − 1]`，小信号电导为 `Is exp(vf/VT)/VT`。报告中的漏极电流还包含沟道和对应的位移电流。迭代限幅只作用于求解过程，最终方程没有额外的并联漏电电导。反偏时保留完整指数式，与参考求解器的微小漏电近似可能有差异。
+取 σ 为 NMOS 的 +1 或 PMOS 的 −1，正偏电压为 `vf = σ(Vs − Vd)`。设饱和电流为 Is，温度默认为 27 °C，热电压为 VT。以下取默认的 `N=1`，指定其他值时将式中的 VT 换成 N·VT。流入漏极的体二极管电流为 `−σ Is [exp(vf/VT) − 1]`，小信号电导为 `Is exp(vf/VT)/VT`。报告中的漏极电流还包含沟道和对应的位移电流。迭代限幅只作用于求解过程，最终方程没有额外的并联漏电电导。反偏时保留完整指数式，与参考求解器的微小漏电近似可能有差异。
 
 [NMOS](../examples/mos-body-n.cir) 使用 `IS=2p CBD=20p`。[PMOS](../examples/mos-body-p.cir) 使用 `JS=5m CJ=0.05` 和 `AD=400p AS=300p`，对应同样的 2 pA 和 20 pF。两例栅源短接，通过 100 Ω 将漏极分别拉向低于和高于源极 1 V 的电位。工作点 Vds 分别为 −0.556598 V、+0.556598 V，漏极电流分别为 −4.43402 mA、+4.43402 mA。
 
-[解析测试](../tests/mos_body.rs)覆盖正反偏、反向沟道与体二极管同时导通、交流导纳、瞬态位移电流、启动收敛和噪声传递。[ngspice 47 对照](../tests/ngspice-47.json)以独立的零伏串联电源测漏极电流，两例共 2,496 个电压和电流采样值，最大绝对差分别为 0.313 µV 以内和 3.128 nA 以内。这里没有建模体二极管的扩散储荷与反向恢复、击穿、串联电阻和自热。示例不用于评估功率器件的续流额定值或开关损耗。
+[解析测试](../tests/mos_body.rs)覆盖正反偏、反向沟道与体二极管同时导通、交流导纳、瞬态位移电流、启动收敛和噪声传递。[ngspice 47 对照](../tests/ngspice-47.json)以独立的零伏串联电源测漏极电流，两例共 2,496 个电压和电流采样值，最大绝对差分别为 0.313 µV 以内和 3.128 nA 以内。开发版用 `TT` 启用[体二极管的扩散储荷与反向恢复](semiconductor-p2.md)，未计击穿、串联电阻和自热。示例不用于评估功率器件的续流额定值或开关损耗。
 
 ## MOS 沟道和交叠电容
 
@@ -69,7 +69,7 @@ MOS 的 `CBD` 直接设定电容，显式零值也优先。省略时使用模型
 
 反型电荷采用 [Ward–Dutton 的电荷分配方法](https://docenti.ing.unipi.it/~a008309/mat_stud/PSM/Archive/2020/Optional_Material/articles/Dutton_Ward_JSSC_1978_charge_oriented_cap_model.pdf)。以 NMOS 极性表示，a 和 b 分别为物理源、漏两端的非负栅过驱动电压。归一化沟道坐标 x 从源极 0 指向漏极 1。沿沟道取 u(x) = √((1 − x)a² + xb²)，栅电荷为 C ∫u dx，漏电荷为 −C ∫xu dx，源电荷取两者和的相反数。PMOS 同时反向电压和电荷。计算使用闭式积分及解析偏导。
 
-均匀沟道的两端各承担一半反型电荷。正向饱和时，栅电荷对 Vgs 的导数为 2C/3，漏电荷对 Vgs 的导数为 −4C/15。栅电荷对 Vds 的导数此时为零，因此不能用单个对称栅漏电容取代。两端均截止时取零电荷，恰在截止点的小信号导数取截止侧。适用范围为准静态长沟道强反型，未计弱反型、栅下耗尽电荷、短沟道效应及沟道长度调制对电荷的影响。
+均匀沟道的两端各承担一半反型电荷。正向饱和时，栅电荷对 Vgs 的导数为 2C/3，漏电荷对 Vgs 的导数为 −4C/15。栅电荷对 Vds 的导数此时为零，因此不能用单个对称栅漏电容取代。两端均截止时取零电荷，恰在截止点的小信号导数取截止侧。本节默认模型适用于准静态长沟道强反型。开发版可用 `NFACTOR` 开启[连续反型模型](semiconductor-p2.md)。两者均未计栅下耗尽电荷、短沟道效应及沟道长度调制对电荷的影响。
 
 ## 步长与收敛
 

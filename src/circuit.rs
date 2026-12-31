@@ -200,6 +200,7 @@ pub(crate) enum Scale {
 pub(crate) struct Mos {
     pub flicker: Flicker, // KF normalized by the instance geometry
     pub nlev: u8,
+    pub nfactor: f64, // subthreshold slope factor, 0 selects the original square law
     pub sign: f64,
     pub threshold: f64,
     pub beta: f64,
@@ -215,6 +216,8 @@ pub(crate) struct Bipolar {
     pub reverse: Diode,
     pub bf: f64,
     pub br: f64,
+    pub ikf: f64, // high-injection knees in A, 0 disables that direction
+    pub ikr: f64,
 }
 
 #[derive(Debug, Clone, Copy)]

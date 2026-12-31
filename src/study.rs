@@ -5,10 +5,13 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use sha2::Digest;
+mod sampling;
+use sampling::Sampler;
 
 pub const MAX_REQUEST_BYTES: usize = 3 * crate::MAX_INPUT_BYTES;
 const MAX_SAMPLES: usize = 2_000_000;
 const MAX_TRACE_VALUES: usize = 32_000_000;
+const MAX_RUNS: usize = 65_536;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +28,7 @@ pub enum Mode {
     Corners,
     MonteCarlo,
     Temperature,
+    WorstCase,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone, Copy)]
@@ -40,6 +44,10 @@ pub enum Measure {
     Last,
     Min,
     Max,
+    #[serde(rename = "first_rise")]
+    FirstRise,
+    #[serde(rename = "first_fall")]
+    FirstFall,
     #[serde(rename = "output_noise_rms")]
     OutputNoiseRms,
     #[serde(rename = "input_noise_rms")]
@@ -53,6 +61,10 @@ pub struct Part {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parameter: Option<String>,
     pub tolerance_pct: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tc_ppm_per_c: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drift_si_per_c: Option<f64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -63,6 +75,12 @@ pub struct Settings {
     pub parts: Vec<Part>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperatures_c: Option<Vec<f64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub correlation: Option<Vec<Vec<f64>>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workers: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub threshold: Option<f64>,
     pub points: Option<usize>,
     pub samples: Option<usize>,
     pub seed: Option<u32>,
@@ -80,6 +98,7 @@ pub struct Check {
     pub version: &'static str,
     pub runs: usize,
     pub samples: usize,
+    pub workers: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -99,6 +118,31 @@ pub struct Results {
     pub nominal: f64,
     pub rows: Vec<Row>,
     pub summary: Summary,
+    pub worst_case: WorstCase,
+    pub workers: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature_summary: Option<TemperatureSummary>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TemperatureSummary {
+    pub combinations: usize,
+    pub passed_at_all_temperatures: Option<usize>,
+    pub by_temperature: Vec<TemperaturePoint>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct TemperaturePoint {
+    pub temperature_c: f64,
+    pub summary: Summary,
+}
+
+#[derive(Debug, Serialize)]
+pub struct WorstCase {
+    pub min_row: usize,
+    pub max_row: usize,
+    pub limiting_row: Option<usize>,
+    pub margin: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -123,25 +167,48 @@ pub struct Summary {
 }
 
 impl Settings {
-    fn count(&self) -> Result<usize, String> {
+    fn per_temperature(&self) -> Result<usize, String> {
         if self.lower.zip(self.upper).is_some_and(|(a, b)| a > b) {
             return Err("lower limit exceeds upper limit".into());
         }
-        if matches!(self.kind, Mode::Temperature) {
-            let list = self.temperatures_c.as_deref().unwrap_or(&[]);
-            if !(2..=101).contains(&list.len())
+        if !(1..=8).contains(&self.workers.unwrap_or(1)) {
+            return Err("workers must be in 1..8".into());
+        }
+        if let Some(list) = &self.temperatures_c
+            && (!(2..=101).contains(&list.len())
                 || list.iter().any(|t| !(-100.0..=300.0).contains(t))
-                || list.windows(2).any(|pair| pair[0] >= pair[1])
-                || !self.parts.is_empty()
+                || list.windows(2).any(|pair| pair[0] >= pair[1]))
+        {
+            return Err("expected 2..101 increasing temperatures_c in -100..300 C".into());
+        }
+        if matches!(self.kind, Mode::Temperature) {
+            if self.temperatures_c.is_none()
+                || self.parts.len() > 32
+                || self.parts.iter().any(|p| p.tolerance_pct != 0.)
                 || self.points.is_some()
                 || self.samples.is_some()
                 || self.seed.is_some()
             {
-                return Err("temperature requires 2..101 increasing temperatures_c in -100..300 C and no part variations".into());
+                return Err("temperature requires temperatures_c and only optional zero-tolerance drift columns".into());
             }
-            return Ok(list.len());
-        } else if self.temperatures_c.is_some() {
-            return Err("temperatures_c requires a temperature study".into());
+            return Ok(1);
+        }
+        if matches!(self.kind, Mode::WorstCase) {
+            let radix = self.points.unwrap_or(3);
+            if !(1..=8).contains(&self.parts.len())
+                || !(3..=17).contains(&radix)
+                || radix.is_multiple_of(2)
+                || self.samples.is_some()
+                || self.seed.is_some()
+            {
+                return Err(
+                    "worst_case needs 1..8 parts, odd points in 3..17 and no samples or seed"
+                        .into(),
+                );
+            }
+            return radix
+                .checked_pow(self.parts.len() as u32)
+                .ok_or_else(|| "worst_case grid exceeds run budget".into());
         }
         match (
             self.kind,
@@ -150,7 +217,7 @@ impl Settings {
             self.samples,
             self.seed,
         ) {
-            (Mode::Temperature, ..) => unreachable!(),
+            (Mode::Temperature | Mode::WorstCase, ..) => unreachable!(),
             (Mode::Sweep, 1, Some(n @ 2..=1001), None, None) => Ok(n),
             (Mode::Corners, k @ 1..=8, None, None, None) => Ok(1 << k),
             (Mode::MonteCarlo, 1..=32, None, Some(n @ 2..=4096), Some(_)) => Ok(n),
@@ -168,6 +235,32 @@ impl Settings {
 
     fn read(&self, target: &str, analysis: &AnalysisResult) -> Result<f64, String> {
         match analysis {
+            AnalysisResult::Tran { data, time_s } if self.threshold.is_some() => {
+                let values = match self.probe {
+                    Probe::Voltage => data.voltages_v.get(target),
+                    Probe::Current => data.currents_a.get(target),
+                }
+                .ok_or("missing threshold probe")?;
+                let direction = if matches!(self.measure, Measure::FirstRise) {
+                    1.
+                } else {
+                    -1.
+                };
+                let level = direction * self.threshold.unwrap();
+                if direction * values[0] >= level {
+                    return Err("threshold requires a sample strictly before the edge".into());
+                }
+                for (t, x) in time_s.windows(2).zip(values.windows(2)) {
+                    let (a, b) = (x[0] * direction, x[1] * direction);
+                    if a < level && level <= b {
+                        if !(b - a).is_finite() {
+                            return Err("threshold interpolation overflow".into());
+                        }
+                        return Ok(t[0] + (t[1] - t[0]) * ((level - a) / (b - a)));
+                    }
+                }
+                Err("threshold not reached on the transient capture grid".into())
+            }
             AnalysisResult::Noise(n) => match self.measure {
                 Measure::OutputNoiseRms => Ok(n.output_rms_v),
                 Measure::InputNoiseRms => n
@@ -205,6 +298,7 @@ impl Settings {
                 Measure::Last => sample,
                 Measure::Min => sample.min(previous),
                 Measure::Max => sample.max(previous),
+                Measure::FirstRise | Measure::FirstFall => return Err("expected .tran".into()),
                 Measure::InputNoiseRms | Measure::OutputNoiseRms => {
                     return Err("expected .noise".into());
                 }
@@ -234,12 +328,31 @@ impl Parameter {
         self.nominal * (1. + self.fraction * offset)
     }
 
-    fn resolve(nominal: f64, part: &Part, runs: usize) -> Result<Self, String> {
+    fn resolve(raw: f64, part: &Part, runs: usize, temp: f64) -> Result<Self, String> {
         let name = &part.reference;
+        let delta = temp - crate::solver::TEMP_C;
+        let relative = 1. + part.tc_ppm_per_c.unwrap_or(0.) * 1e-6 * delta;
+        let nominal = raw * relative + part.drift_si_per_c.unwrap_or(0.) * delta;
+        if raw == 0.
+            || raw.signum() != nominal.signum()
+            || relative <= 0.
+            || nominal == 0.
+            || !nominal.is_finite()
+        {
+            return Err(format!(
+                "{name}: drift must preserve a finite nonzero parameter and its sign"
+            ));
+        }
         let p = Self {
             nominal,
             fraction: part.tolerance_pct / 100.,
         };
+        if runs == 1
+            && part.tolerance_pct == 0.
+            && (part.tc_ppm_per_c.unwrap_or(0.) != 0. || part.drift_si_per_c.unwrap_or(0.) != 0.)
+        {
+            return Ok(p);
+        }
         if !(p.fraction > 0. && p.fraction < 1. && p.at(-1.) != 0. && p.at(1.).is_finite()) {
             return Err(format!(
                 "{name}: tolerance_pct must be in (0,100) and yield finite nonzero values"
@@ -285,8 +398,11 @@ impl Device {
             (Kind::D(d), "rs") => &mut d.rs,
             (Kind::Q { model, .. }, "bf") => &mut model.bf,
             (Kind::Q { model, .. }, "br") => &mut model.br,
+            (Kind::Q { model, .. }, "ikf") => &mut model.ikf,
+            (Kind::Q { model, .. }, "ikr") => &mut model.ikr,
             (Kind::M { model, .. }, "beta") => &mut model.beta,
             (Kind::M { .. }, "vto") => &mut self.vto,
+            (Kind::M { model, .. }, "nfactor") => &mut model.nfactor,
             (Kind::M { model, .. }, "lambda") => &mut model.lambda,
             (Kind::A { model, .. }, "aol") => &mut model.gain,
             (Kind::A { .. }, "gbw") => &mut self.gbw,
@@ -315,7 +431,22 @@ impl Device {
             Kind::Saturable(c) if c.l0 * c.floor <= 0. || !(c.knee * c.l0).is_finite() => {
                 return Err("inductor flux out of range".into());
             }
-            Kind::M { model, .. } => model.threshold = model.sign * self.vto,
+            Kind::M { model, .. } => {
+                if model.nfactor != 0. && !(1.0..=10.).contains(&model.nfactor) {
+                    return Err("MOS NFACTOR must be in 1..10".into());
+                }
+                model.threshold = model.sign * self.vto;
+            }
+            Kind::Q { model, .. }
+                if [model.ikf, model.ikr]
+                    .iter()
+                    .any(|&v| v > 0. && !v.recip().is_finite()) =>
+            {
+                return Err("BJT high-injection coefficient out of range".into());
+            }
+            Kind::R(value) if !value.recip().is_finite() => {
+                return Err("resistor conductance out of range".into());
+            }
             Kind::S { model, .. }
                 if !(1. / model.ron).is_finite() || !(1. / model.roff).is_finite() =>
             {
@@ -397,11 +528,15 @@ impl Instance {
 fn bindings(
     c: &Circuit,
     r: &Request,
-    points: usize,
+    reference: Option<&Circuit>,
 ) -> Result<(Vec<Instance>, Vec<Parameter>), String> {
     let mut instances = Vec::<Instance>::new();
     let mut parts = Vec::new();
-    let mut reference = None;
+    let points = match r.study.kind {
+        Mode::Sweep | Mode::WorstCase => r.study.points.unwrap_or(3),
+        Mode::Temperature => 1,
+        _ => 2,
+    };
     for (column, part) in r.study.parts.iter().enumerate() {
         let name = &part.reference;
         if name.starts_with('@') {
@@ -412,17 +547,10 @@ fn bindings(
             .iter()
             .position(|e| e.name.eq_ignore_ascii_case(name))
             .ok_or_else(|| format!("unknown element {name}"))?;
-        if matches!(c.elements[index].kind, Kind::D(_))
-            && c.temperature_c != crate::solver::TEMP_C
-            && reference.is_none()
-        {
-            let flat = crate::subckt::expand(&r.netlist)?;
-            reference = Some(crate::parser::parse_at(&flat, Some(crate::solver::TEMP_C))?);
-        }
         let binding = if let Some(pos) = instances.iter().position(|v| v.index == index) {
             &mut instances[pos]
         } else {
-            instances.push(Instance::bind(c, index, reference.as_ref())?);
+            instances.push(Instance::bind(c, index, reference)?);
             instances.last_mut().unwrap()
         };
         let key = part
@@ -450,7 +578,7 @@ fn bindings(
         {
             return Err(format!("{name}.gbw requires .ac, .noise or .tran"));
         }
-        parts.push(Parameter::resolve(nominal, part, points)?);
+        parts.push(Parameter::resolve(nominal, part, points, c.temperature_c)?);
         binding.columns.push((column, key));
     }
     // Check derived coefficients even for a randomly sampled study. The
@@ -472,8 +600,9 @@ fn bindings(
 struct Plan {
     circuit: Circuit,
     request: Request,
-    instances: Vec<Instance>,
-    parts: Vec<Parameter>,
+    sampler: Sampler,
+    expanded: Option<String>,
+    reference: Option<Circuit>,
     check: Check,
 }
 
@@ -484,10 +613,24 @@ fn plan(input: &str, backend: Backend) -> Result<Plan, String> {
     let mut request: Request =
         serde_json::from_str(input).map_err(|e| format!("invalid study: {e}"))?;
     let settings = &request.study;
-    let runs = settings.count()?;
+    let points = settings.per_temperature()?;
+    let sampler = Sampler::new(settings, points)?;
+    let runs = points.saturating_mul(settings.temperatures_c.as_ref().map_or(1, Vec::len));
+    if runs > MAX_RUNS || runs.saturating_mul(settings.parts.len()) > 524_288 {
+        return Err("study exceeds run or parameter storage budget".into());
+    }
+    let workers = settings.workers.unwrap_or(1).min(runs);
     let circuit = crate::parse_deck(&request.netlist)?;
     if circuit.analyses.len() != 1 {
         return Err("study requires exactly one analysis".into());
+    }
+    let crossing = matches!(settings.measure, Measure::FirstRise | Measure::FirstFall);
+    if crossing != settings.threshold.is_some()
+        || (crossing
+            && (!matches!(circuit.analyses[0], crate::Analysis::Tran { .. })
+                || (matches!(settings.probe, Probe::Voltage) && request.target == "0")))
+    {
+        return Err("first_rise/first_fall need a threshold, .tran and a non-ground probe".into());
     }
     let noise = matches!(
         settings.measure,
@@ -523,7 +666,7 @@ fn plan(input: &str, backend: Backend) -> Result<Plan, String> {
         return Err("noise measurement requires .noise".into());
     }
     let (samples, matrix) = crate::check_circuit(&circuit, backend)?;
-    let total = samples * (runs + 1);
+    let total = samples.saturating_mul(runs + 1);
     if total > MAX_SAMPLES
         || total > MAX_TRACE_VALUES / (circuit.nodes.len() + circuit.elements.len())
     {
@@ -532,14 +675,36 @@ fn plan(input: &str, backend: Backend) -> Result<Plan, String> {
                 .into(),
         );
     }
-    if let Some(temps) = &settings.temperatures_c {
+    // Rebuild per-temperature coefficients from the original deck. An altered
+    // diode IS/N must be applied to its 27 C reference, never a scaled junction.
+    let expanded = if let Some(temps) = &settings.temperatures_c {
         let flat = crate::subckt::expand(&request.netlist)?;
-        if flat.len().saturating_mul(runs) > 64 * 1024 * 1024 {
+        if flat.len().saturating_mul(temps.len()) > 64 * 1024 * 1024 {
             return Err("temperature sweep expansion budget exceeded".into());
         }
+        Some(flat.into_owned())
+    } else {
+        None
+    };
+    let reference = if (expanded.is_some() || circuit.temperature_c != crate::solver::TEMP_C)
+        && settings
+            .parts
+            .iter()
+            .any(|p| p.reference.starts_with(['d', 'D']))
+    {
+        let flat = crate::subckt::expand(&request.netlist)?;
+        Some(crate::parser::parse_at(&flat, Some(crate::solver::TEMP_C))?)
+    } else {
+        None
+    };
+    if let (Some(temps), Some(flat)) = (&settings.temperatures_c, &expanded) {
         for &temp in temps {
-            crate::parser::parse_at(&flat, Some(temp)).map_err(|e| format!("{temp} C: {e}"))?;
+            let c =
+                crate::parser::parse_at(flat, Some(temp)).map_err(|e| format!("{temp} C: {e}"))?;
+            bindings(&c, &request, reference.as_ref()).map_err(|e| format!("{temp} C: {e}"))?;
         }
+    } else {
+        bindings(&circuit, &request, reference.as_ref())?;
     }
     let target = &request.target;
     if target.starts_with('@') {
@@ -556,12 +721,6 @@ fn plan(input: &str, backend: Backend) -> Result<Plan, String> {
     }
     .ok_or_else(|| format!("unknown probe target {target}"))?
     .clone();
-    let points = if matches!(settings.kind, Mode::Sweep) {
-        runs
-    } else {
-        2
-    };
-    let (instances, parts) = bindings(&circuit, &request, points)?;
     let check = Check {
         format: "circuitcraft.study-check/1",
         input_sha256: format!("{:x}", Sha256::digest(input.as_bytes())),
@@ -569,12 +728,14 @@ fn plan(input: &str, backend: Backend) -> Result<Plan, String> {
         runs,
         matrix,
         samples,
+        workers,
     };
     Ok(Plan {
         circuit,
         request,
-        instances,
-        parts,
+        sampler,
+        expanded,
+        reference,
         check,
     })
 }
@@ -641,89 +802,188 @@ pub fn solve(input: &str) -> Result<StudyReport, String> {
 }
 
 pub fn solve_with_backend(input: &str, backend: Backend) -> Result<StudyReport, String> {
-    let Plan {
-        mut circuit,
-        request,
-        instances,
-        parts,
-        check,
-    } = plan(input, backend)?;
-    let Settings {
-        kind, seed, probe, ..
-    } = request.study;
-    let mut control = StepControl::for_study();
-    let (analyses, matrix) = crate::analyze(&circuit, &mut control, check.matrix.backend)
+    let plan = plan(input, backend)?;
+    let mut control = StepControl::for_study(plan.check.workers > 1);
+    let (analyses, matrix) = crate::analyze(&plan.circuit, &mut control, plan.check.matrix.backend)
         .map_err(|e| format!("nominal: {e}"))?;
-    let metric = request.study.read(&request.target, &analyses[0])?;
-    let nominal = crate::report(&circuit, &request.netlist, analyses, matrix);
-    let mut rows = Vec::with_capacity(check.runs);
-    let expanded = if matches!(kind, Mode::Temperature) {
-        Some(crate::subckt::expand(&request.netlist)?)
-    } else {
-        None
-    };
-    for i in 0..check.runs {
-        let temperature_c = request.study.temperatures_c.as_ref().map(|temps| temps[i]);
-        if let Some(flat) = &expanded {
-            circuit = crate::parser::parse_at(flat, temperature_c)?;
-        }
-        let mut values_si = Vec::with_capacity(parts.len());
-        for (j, param) in parts.iter().enumerate() {
-            let offset = match kind {
-                Mode::Temperature => unreachable!(),
-                Mode::Sweep => linear(i, check.runs),
-                Mode::Corners => {
-                    if i & (1 << j) == 0 {
-                        -1.
-                    } else {
-                        1.
-                    }
-                }
-                Mode::MonteCarlo => uniform(seed.unwrap(), i, j),
-            };
-            values_si.push(param.at(offset));
-        }
-        for binding in &instances {
-            let kind = binding
-                .variant(&values_si, circuit.temperature_c)
-                .map_err(|e| format!("study run {} {values_si:?}: {e}", i + 1))?;
-            if let (Some(k), Kind::D(d)) = (binding.series, &kind) {
-                circuit.elements[k].kind = Kind::R(d.rs);
-            }
-            circuit.elements[binding.index].kind = kind;
-        }
-        let value = crate::analyze(&circuit, &mut control, matrix.backend)
-            .and_then(|(a, _)| request.study.read(&request.target, &a[0]))
-            .map_err(|e| {
-                format!(
-                    "study run {} {values_si:?} at {} C: {e}",
-                    i + 1,
-                    circuit.temperature_c
-                )
-            })?;
-        rows.push(Row {
-            temperature_c,
-            values_si,
-            value,
-            pass: request.study.pass(value),
-        });
-    }
-    let unit = match probe {
-        Probe::Voltage => "V",
-        Probe::Current => "A",
+    let metric = plan
+        .request
+        .study
+        .read(&plan.request.target, &analyses[0])
+        .map_err(|e| format!("nominal: {e}"))?;
+    let nominal = crate::report(&plan.circuit, &plan.request.netlist, analyses, matrix);
+    let rows = plan.execute(&mut control)?;
+    let worst_case = plan.request.study.worst_case(&rows)?;
+    let temperature_summary = plan
+        .request
+        .study
+        .temperatures_c
+        .as_ref()
+        .map(|temps| temperature_summary(temps, plan.sampler.points, &rows))
+        .transpose()?;
+    let unit = match (plan.request.study.measure, plan.request.study.probe) {
+        (Measure::FirstRise | Measure::FirstFall, _) => "s",
+        (_, Probe::Voltage) => "V",
+        (_, Probe::Current) => "A",
     };
     Ok(StudyReport {
         format: "circuitcraft.study/1",
-        input_sha256: check.input_sha256,
+        input_sha256: plan.check.input_sha256,
         matrix,
-        target: request.target,
-        study: request.study,
+        target: plan.request.target,
+        study: plan.request.study,
         nominal,
         study_result: Results {
             nominal: metric,
             unit,
             summary: summarize(&rows)?,
+            worst_case,
+            workers: plan.check.workers,
+            temperature_summary,
             rows,
         },
     })
+}
+
+// Evaluate each manufactured combination over every specified temperature.
+// Counting flattened rows instead would treat a single device as several dies.
+fn temperature_summary(
+    temps: &[f64],
+    points: usize,
+    rows: &[Row],
+) -> Result<TemperatureSummary, String> {
+    let by_temperature = temps
+        .iter()
+        .zip(rows.chunks_exact(points))
+        .map(|(&temperature_c, block)| {
+            Ok(TemperaturePoint {
+                temperature_c,
+                summary: summarize(block)?,
+            })
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    let passed_at_all_temperatures = rows[0].pass.map(|_| {
+        (0..points)
+            .filter(|&i| {
+                rows[i..]
+                    .iter()
+                    .step_by(points)
+                    .all(|row| row.pass == Some(true))
+            })
+            .count()
+    });
+    Ok(TemperatureSummary {
+        combinations: points,
+        passed_at_all_temperatures,
+        by_temperature,
+    })
+}
+
+impl Settings {
+    fn worst_case(&self, rows: &[Row]) -> Result<WorstCase, String> {
+        let (mut low, mut high) = (0, 0);
+        for (i, row) in rows.iter().enumerate() {
+            if row.value < rows[low].value {
+                low = i;
+            }
+            if row.value > rows[high].value {
+                high = i;
+            }
+        }
+        let limiting = [
+            self.lower.map(|limit| (low + 1, rows[low].value - limit)),
+            self.upper.map(|limit| (high + 1, limit - rows[high].value)),
+        ]
+        .into_iter()
+        .flatten()
+        .min_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        if limiting.is_some_and(|(_, v)| !v.is_finite()) {
+            return Err("study specification margin overflow".into());
+        }
+        let (limiting_row, margin) = limiting.unzip();
+        Ok(WorstCase {
+            min_row: low + 1,
+            max_row: high + 1,
+            limiting_row,
+            margin,
+        })
+    }
+}
+
+impl Plan {
+    fn execute(&self, control: &mut StepControl) -> Result<Vec<Row>, String> {
+        let n = self.check.runs;
+        let workers = self.check.workers;
+        if workers == 1 {
+            return self.range(0, n, control);
+        }
+        // Contiguous row blocks, joined in order. Solver caches and mutable
+        // circuit instances are local. Only the step budget crosses workers.
+        std::thread::scope(|scope| {
+            let mut handles = Vec::with_capacity(workers);
+            for id in 0..workers {
+                let mut worker = control.worker();
+                let start = n * id / workers;
+                let end = n * (id + 1) / workers;
+                let handle = std::thread::Builder::new()
+                    .name(format!("study-{id}"))
+                    .spawn_scoped(scope, move || self.range(start, end, &mut worker))
+                    .map_err(|e| format!("study worker creation: {e}"))?;
+                handles.push(handle);
+            }
+            let mut rows = Vec::with_capacity(n);
+            for handle in handles {
+                rows.extend(handle.join().map_err(|_| "study worker aborted")??);
+            }
+            Ok(rows)
+        })
+    }
+
+    fn range(
+        &self,
+        start: usize,
+        end: usize,
+        control: &mut StepControl,
+    ) -> Result<Vec<Row>, String> {
+        let mut rows = Vec::with_capacity(end - start);
+        let settings = &self.request.study;
+        let per_temp = self.sampler.points;
+        for block in start / per_temp..end.div_ceil(per_temp) {
+            let temperature_c = settings.temperatures_c.as_ref().map(|values| values[block]);
+            let mut circuit = match &self.expanded {
+                Some(flat) => crate::parser::parse_at(flat, temperature_c)?,
+                None => self.circuit.clone(),
+            };
+            let (instances, parts) = bindings(&circuit, &self.request, self.reference.as_ref())?;
+            for i in start.max(block * per_temp)..end.min((block + 1) * per_temp) {
+                let offsets = self.sampler.offsets(settings, i % per_temp);
+                let values_si: Vec<_> = parts.iter().zip(offsets).map(|(p, x)| p.at(x)).collect();
+                for binding in &instances {
+                    let kind = binding
+                        .variant(&values_si, circuit.temperature_c)
+                        .map_err(|e| format!("study run {} {values_si:?}: {e}", i + 1))?;
+                    if let (Some(k), Kind::D(d)) = (binding.series, &kind) {
+                        circuit.elements[k].kind = Kind::R(d.rs);
+                    }
+                    circuit.elements[binding.index].kind = kind;
+                }
+                let value = crate::analyze(&circuit, control, self.check.matrix.backend)
+                    .and_then(|(a, _)| settings.read(&self.request.target, &a[0]))
+                    .map_err(|e| {
+                        format!(
+                            "study run {} {values_si:?} at {} C: {e}",
+                            i + 1,
+                            circuit.temperature_c
+                        )
+                    })?;
+                rows.push(Row {
+                    temperature_c,
+                    values_si,
+                    value,
+                    pass: settings.pass(value),
+                });
+            }
+        }
+        Ok(rows)
+    }
 }

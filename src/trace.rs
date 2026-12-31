@@ -12,6 +12,43 @@ pub enum Integration {
     Gear,
 }
 
+/// The simulator always runs from bias to the end of .tran. Only public
+/// samples in this interval are materialized. Keep skipped extrema as well.
+#[derive(Deserialize, Serialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct Capture {
+    #[serde(default)]
+    pub start_s: f64,
+    pub end_s: Option<f64>,
+    #[serde(default = "one")]
+    pub stride: usize,
+}
+
+fn one() -> usize {
+    1
+}
+
+#[derive(Serialize, Debug)]
+pub struct Extrema {
+    pub min: f64,
+    pub min_time_s: f64,
+    pub max: f64,
+    pub max_time_s: f64,
+}
+
+impl Extrema {
+    fn observe(&mut self, t: f64, val: f64) {
+        if val < self.min {
+            self.min = val;
+            self.min_time_s = t;
+        }
+        if val > self.max {
+            self.max = val;
+            self.max_time_s = t;
+        }
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Request {
@@ -20,6 +57,7 @@ struct Request {
     integration: Integration,
     #[serde(default)]
     max_internal_step_s: Option<f64>,
+    capture: Option<Capture>,
     #[serde(default)]
     voltages: Vec<String>,
     #[serde(default)]
@@ -35,6 +73,10 @@ pub struct Check {
     pub matrix: MatrixInfo,
     pub temperature_c: f64,
     pub samples: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture: Option<Capture>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub grid_samples: Option<usize>,
     pub integration: Integration,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub max_internal_step_s: Option<f64>,
@@ -49,6 +91,8 @@ pub struct Report {
     #[serde(flatten)]
     pub traces: Traces<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub extrema: Option<std::collections::BTreeMap<String, Extrema>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub diagnostics: Option<GearDiagnostics>,
 }
 
@@ -56,6 +100,7 @@ struct Plan {
     circuit: Circuit,
     indices: [Vec<usize>; 2],
     times: Vec<f64>,
+    range: std::ops::RangeInclusive<usize>,
     check: Check,
 }
 
@@ -86,8 +131,28 @@ fn plan(text: &str, backend: Backend) -> Result<Plan, String> {
     if r.max_internal_step_s.is_some_and(|h| stop / h > 6_000_000.) {
         return Err("Gear integration budget exceeded".into());
     }
-    let times = axis::times(&circuit, *step, *stop)?;
-    if count * times.len() > 2_000_000 {
+    let times = if r.capture.is_some() {
+        axis::bounded_times(&circuit, *step, *stop, 1_000_000)?
+    } else {
+        axis::times(&circuit, *step, *stop)?
+    };
+    let (range, samples) = if let Some(c) = &r.capture {
+        let end = c.end_s.unwrap_or(*stop);
+        let eps = 16. * f64::EPSILON;
+        if c.start_s < 0. || end <= c.start_s || end > *stop * (1. + eps) || c.stride == 0 {
+            return Err("capture needs a positive stride and 0 <= start_s < end_s <= stop".into());
+        }
+        let first = times.partition_point(|t| *t < c.start_s * (1. - eps));
+        let after = times.partition_point(|t| *t <= end * (1. + eps));
+        if after < first + 2 {
+            return Err("capture needs at least two grid points".into());
+        }
+        let last = after - 1;
+        (first..=last, 1 + (last - first).div_ceil(c.stride))
+    } else {
+        (0..=times.len() - 1, times.len())
+    };
+    if samples > axis::MAX_POINTS || count * samples > 2_000_000 {
         return Err("trace exceeds probe sample budget".into());
     }
     let indices = [
@@ -101,7 +166,9 @@ fn plan(text: &str, backend: Backend) -> Result<Plan, String> {
         netlist_sha256: format!("{:x}", Sha256::digest(r.netlist.as_bytes())),
         matrix,
         temperature_c: circuit.temperature_c,
-        samples: times.len(),
+        samples,
+        grid_samples: r.capture.as_ref().map(|_| times.len()),
+        capture: r.capture,
         integration: r.integration,
         max_internal_step_s: r.max_internal_step_s,
         voltages: r.voltages,
@@ -110,6 +177,7 @@ fn plan(text: &str, backend: Backend) -> Result<Plan, String> {
     Ok(Plan {
         circuit,
         indices,
+        range,
         times,
         check,
     })
@@ -150,11 +218,39 @@ pub fn solve_with_backend(input: &str, backend: Backend) -> Result<Report, Strin
         circuit,
         indices: [v, i],
         times,
+        range,
         check,
     } = plan(input, backend)?;
     let (mut voltages, mut currents) = (vec![Vec::new(); v.len()], vec![Vec::new(); i.len()]);
     let solver = Solver::new(&circuit, backend)?;
+    let mut index = 0;
+    let mut saved = Vec::with_capacity(check.samples);
+    let mut levels = check.capture.as_ref().map(|_| {
+        (0..v.len() + i.len())
+            .map(|_| Extrema {
+                min: f64::INFINITY,
+                max: f64::NEG_INFINITY,
+                min_time_s: 0.,
+                max_time_s: 0.,
+            })
+            .collect::<Vec<_>>()
+    });
     let capture = |x: &[num_complex::Complex64], a: Vec<num_complex::Complex64>| {
+        let k = index;
+        index += 1;
+        if !range.contains(&k) {
+            return;
+        }
+        if let Some(c) = &check.capture {
+            let values = v.iter().map(|&j| x[j].re).chain(i.iter().map(|&j| a[j].re));
+            for (ext, val) in levels.as_mut().unwrap().iter_mut().zip(values) {
+                ext.observe(times[k], val);
+            }
+            if k != *range.end() && !(k - range.start()).is_multiple_of(c.stride) {
+                return;
+            }
+        }
+        saved.push(times[k]);
         for (trace, &k) in voltages.iter_mut().zip(&v) {
             trace.push(x[k].re);
         }
@@ -173,11 +269,24 @@ pub fn solve_with_backend(input: &str, backend: Backend) -> Result<Report, Strin
         voltages_v: check.voltages.iter().cloned().zip(voltages).collect(),
         currents_a: check.currents.iter().cloned().zip(currents).collect(),
     };
+    if saved.len() != check.samples || index != times.len() {
+        return Err("trace capture count mismatch".into());
+    }
+    let extrema = levels.map(|levels| {
+        check
+            .voltages
+            .iter()
+            .map(|n| format!("V({n})"))
+            .chain(check.currents.iter().map(|n| format!("I({n})")))
+            .zip(levels)
+            .collect()
+    });
     Ok(Report {
         diagnostics,
         format: "circuitcraft.trace/1",
         check,
-        time_s: times,
+        time_s: saved,
+        extrema,
         traces,
     })
 }

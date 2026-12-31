@@ -1,0 +1,42 @@
+* Built-in engineering models. Activated only by .use analog.
+* Finite gain, slew-limited transconductance, pole, rail clamp and load.
+.subckt CC_OP p n out hi lo params: aol=100k gbw=5meg sr=5meg vos=0 rout=10 head=20m rin=1g
+.param cap={aol/(2*pi*gbw*1meg)}
+Rin p n {rin}
+Ginput 0 pole VALUE={LIMIT(aol*(V(p,n)+vos)/1meg,-sr*cap,sr*cap)}
+Rp pole 0 1meg
+Cp pole 0 {cap}
+* A 1 pV half-gap preserves the pole Jacobian at the all-zero Newton seed.
+Gstop pole 0 VALUE={(V(pole)-LIMIT(V(pole),MIN(V(lo)+head,0.5*(V(hi)+V(lo))-1p),MAX(V(hi)-head,0.5*(V(hi)+V(lo))+1p)))/1}
+Ebuf drive 0 VALUE={LIMIT(V(pole),MIN(V(lo)+head,0.5*(V(hi)+V(lo))-1p),MAX(V(hi)-head,0.5*(V(hi)+V(lo))+1p))}
+Rout drive out {rout}
+.ends CC_OP
+* Regenerative comparator. tp is a 50% delay at full drive.
+.subckt CC_CMP p n out hi lo params: vos=0 hyst=10m span=100u tp=100n rout=20
+Rin p n 1g
+Gdrive 0 state VALUE={LIMIT(0.5+(V(p,n)-vos+hyst*(V(state)-0.5))/span,0,1)/1k}
+Rstate state 0 1k
+Cstate state 0 {tp/(1k*ln(2))}
+Ebuf drive 0 VALUE={V(lo)+V(hi,lo)*LIMIT(V(state),0,1)}
+Rout drive out {rout}
+.ends CC_CMP
+* Three-amplifier instrumentation amplifier with output reference.
+.subckt CC_INA p n ref out hi lo params: rf=10k rg=2k rd=10k mismatch=0 vos=0 gbw=10meg sr=10meg
+Xpos p fp vp hi lo CC_OP gbw={gbw} sr={sr} vos={vos} rout=1
+Xneg n fn vn hi lo CC_OP gbw={gbw} sr={sr} rout=1
+Rp vp fp {rf}
+Rn vn fn {rf}
+Rg fp fn {rg}
+Ri vn inv {rd}
+Ro out inv {rd}
+Rs vp non {rd}
+Rref non ref {rd*(1+mismatch)}
+Xdiff non inv out hi lo CC_OP gbw={gbw} sr={sr} rout=1
+.ends CC_INA
+* Track-and-hold. Source impedance and charge sharing are in the MNA solve.
+.subckt CC_TRACK src clk hold ref params: ron=80 roff=1t ch=20p leak=1t von=2 voff=1
+.model path VSWITCH(RON={ron} ROFF={roff} VON={von} VOFF={voff})
+Ssample src hold clk ref path
+Csample hold ref {ch}
+Rleak hold ref {leak}
+.ends CC_TRACK

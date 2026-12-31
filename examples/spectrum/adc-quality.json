@@ -1,0 +1,19 @@
+{
+  "source": {
+    "kind": "transient",
+    "probe": "voltage",
+    "target": "in",
+    "netlist": "Ideal ADC stimulus, 31 cycles in 4096 samples\nVin in 0 SIN(1.65 1.5 946.044921875)\nRload in 0 1Meg\n.tran 8u 32.768m\n.end\n"
+  },
+  "harmonics": {
+    "fundamental_hz": 946.044921875,
+    "max_order": 10
+  },
+  "quality": {
+    "fundamental_hz": 946.044921875,
+    "full_scale_peak": 1.65,
+    "midscale": 1.65,
+    "quantizer_bits": 12,
+    "band_hz": [20, 20000]
+  }
+}

@@ -80,8 +80,17 @@ impl Solver<'_> {
                     // approximation when the channel is in its linear region.
                     let overdrive_at =
                         |pin: usize| model.sign * (bias[gate] - bias[pin]).re - model.threshold;
-                    if overdrive_at(e.p).min(overdrive_at(e.n)) > 0. {
+                    let source = overdrive_at(e.n);
+                    let drain = if model.nfactor > 0. {
+                        source - model.nfactor * model.sign * (bias[e.p] - bias[e.n]).re
+                    } else {
+                        overdrive_at(e.p)
+                    };
+                    if source.min(drain) > 0. {
                         warnings.insert("mos_triode_approximation");
+                    }
+                    if model.nfactor > 0. && source.max(drain) <= 0. {
+                        warnings.insert("mos_weak_inversion_noise_approximation");
                     }
                     let f = model.flicker;
                     if model.nlev == 2 {

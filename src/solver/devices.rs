@@ -73,6 +73,19 @@ impl Flow {
 
 impl Mos {
     fn drain(self, d: usize, g: usize, s: usize, x: &[C]) -> Flow {
+        if self.nfactor != 0. {
+            let gs = Drop(g, s);
+            let ds = Drop(d, s);
+            let [i, gm, gds] = self.continuous(
+                self.sign * gs.v(x).re - self.threshold,
+                self.sign * ds.v(x).re,
+            );
+            return Flow {
+                port: ds,
+                value: self.sign * i,
+                terms: [(gs, gm), (ds, gds)],
+            };
+        }
         // Always evaluate the forward channel. Swapping D/S also swaps
         // the controlling node in the gate derivative in reverse operation.
         let reverse = self.sign * Drop(d, s).v(x).re < 0.;
@@ -95,15 +108,40 @@ impl Mos {
 }
 
 impl Bipolar {
+    // Gummel-Poon normalized base charge at infinite Early voltage.
+    // Derivatives use forward-positive BE and BC coordinates.
+    pub(super) fn base_factor(self, f: f64, gf: f64, r: f64, gr: f64) -> Result<[f64; 3], String> {
+        let inv = |k: f64| if k == 0. { 0. } else { k.recip() };
+        let (af, ar) = (inv(self.ikf), inv(self.ikr));
+        let root = (1. + 4. * (f * af + r * ar)).sqrt();
+        if !root.is_finite() || root <= 0. {
+            return Err("BJT high injection outside base-charge domain".into());
+        }
+        let factor = [0.5 * (1. + root), gf / root * af, gr / root * ar];
+        if !factor.iter().all(|x| x.is_finite()) {
+            return Err("BJT high injection derivative out of range".into());
+        }
+        Ok(factor)
+    }
+
     fn flows(self, c: usize, b: usize, e: usize, x: &[C]) -> Result<(Flow, Flow), String> {
         let be = Drop(b, e);
         let bc = Drop(b, c);
         let (f, gf) = self.forward.current_and_slope(self.sign * be.v(x).re)?;
         let (r, gr) = self.reverse.current_and_slope(self.sign * bc.v(x).re)?;
+        let [q, qf, qr] = if self.ikf == 0. && self.ikr == 0. {
+            [1., 0., 0.]
+        } else {
+            self.base_factor(f, gf, r, gr)?
+        };
+        let transport = (f - r) / q;
         let collector = Flow {
             port: Drop(c, e),
-            value: self.sign * (f - r - r / self.br),
-            terms: [(be, gf), (bc, -gr - gr / self.br)],
+            value: self.sign * (transport - r / self.br),
+            terms: [
+                (be, (gf - transport * qf) / q),
+                (bc, (-gr - transport * qr) / q - gr / self.br),
+            ],
         };
         let base = Flow {
             port: be,

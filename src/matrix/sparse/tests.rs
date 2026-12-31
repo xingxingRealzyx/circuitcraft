@@ -64,3 +64,56 @@ fn initial_storage_fill_and_update_limits_fail_separately() {
     }
     assert!(factor(8, 10).is_ok());
 }
+
+#[test]
+fn long_rail_fast_path_then_cancellation_and_fill_preserve_column_order() {
+    // Initial nonzeros in a long row. The first two corrections are in
+    // place, the third cancels, and the fourth introduces new fill.
+    let mut rows = vec![Row::new(); 205];
+    rows[4] = (2..201).map(|j| (j, C::from(j as f64))).collect();
+    let upper = vec![(2, C::I), (3, C::ONE), (6, C::from(6.)), (202, C::I)];
+    rows[1] = upper.iter().copied().collect();
+    let mut work = Elimination {
+        columns: Columns::new(&rows),
+        remaining: 1,
+        scratch: Vec::new(),
+    };
+    let mut target: VecDeque<_> = rows[4].iter().map(|(&j, &z)| (j, z)).collect();
+    work.columns.begin_pivot(&upper, 1);
+    work.merge(&mut target, 4, &upper, C::ONE, "rail").unwrap();
+    work.columns.end_pivot(&upper);
+    assert_eq!(work.remaining, 0);
+    rows[1].clear();
+    for (j, z) in upper {
+        let value = rows[4].entry(j).or_default();
+        *value -= z;
+        if *value == C::ZERO {
+            rows[4].remove(&j);
+        }
+    }
+    assert!(
+        target
+            .iter()
+            .copied()
+            .eq(rows[4].iter().map(|(&j, &v)| (j, v)))
+    );
+    let expected = Columns::new(&rows);
+    assert_eq!(work.columns.rows, expected.rows);
+    assert_eq!(work.columns.order, expected.order);
+}
+
+#[test]
+fn current_driven_star_keeps_the_shared_row_live_until_the_last_leaf() {
+    const N: usize = 1500;
+    let mut matrix = Sparse::new(N + 2);
+    for j in 2..N + 2 {
+        matrix.add(1, 1, C::ONE);
+        matrix.add(1, j, -C::ONE);
+        matrix.add(j, 1, -C::ONE);
+        matrix.add(j, j, C::from(2.));
+    }
+    matrix.add(1, N + 2, C::from(N as f64));
+    let x = matrix.solve(&labels(N + 2), &Cache::default()).unwrap();
+    assert!((x[1] - C::from(2.)).norm() < 1e-10);
+    assert!(x[2..].iter().all(|v| (*v - C::ONE).norm() < 1e-10));
+}

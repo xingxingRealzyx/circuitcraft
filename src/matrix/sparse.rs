@@ -2,7 +2,7 @@
 //! rows and columns. Indices always refer to original equations/unknowns.
 use super::C;
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 type Row = BTreeMap<usize, C>;
 type Entry = (usize, C);
@@ -124,15 +124,20 @@ impl Columns {
         }
     }
 
-    fn update(&mut self, col: usize, row: usize, insert: bool) {
-        let rows = &mut self.rows[col];
-        self.order.remove(&(rows.len(), col));
-        if insert {
-            rows.insert(row);
-        } else {
-            rows.remove(&row);
+    // Only columns in the pivot row can change. Remove each from the
+    // degree index once before elimination, then insert its final count.
+    // Individual fill and cancellation events only touch the transpose.
+    fn begin_pivot(&mut self, upper: &[Entry], row: usize) {
+        for &(j, _) in upper {
+            self.order.remove(&(self.rows[j].len(), j));
+            self.rows[j].remove(&row);
         }
-        self.order.insert((rows.len(), col));
+    }
+
+    fn end_pivot(&mut self, upper: &[Entry]) {
+        for &(j, _) in upper {
+            self.order.insert((self.rows[j].len(), j));
+        }
     }
 
     fn pop(&mut self) -> Option<(usize, BTreeSet<usize>)> {
@@ -145,6 +150,103 @@ fn singular(label: &str) -> String {
     format!("singular or ill-conditioned system at {label}; check ground and ideal sources")
 }
 
+// Stamps and exact cache keys keep their map representation. During
+// elimination a row is a sorted run of coefficients, so adding one
+// multiple of the pivot row takes a single merge with a reusable buffer.
+fn position(row: &VecDeque<Entry>, col: usize) -> usize {
+    row.binary_search_by_key(&col, |entry| entry.0)
+        .expect("live column must refer to a coefficient")
+}
+
+struct Elimination {
+    columns: Columns,
+    scratch: Vec<Entry>,
+    remaining: usize,
+}
+
+impl Elimination {
+    fn merge(
+        &mut self,
+        target: &mut VecDeque<Entry>,
+        i: usize,
+        upper: &[Entry],
+        multiplier: C,
+        label: &str,
+    ) -> Result<(), String> {
+        if upper.is_empty() || multiplier == C::ZERO {
+            return Ok(());
+        }
+        // One supply rail can have thousands of terms. A leaf usually
+        // changes only an existing conductance. Update that case in place
+        // until the first structural change, then merge the untouched tail.
+        let mut upper = upper;
+        if target.len() > 128 && target.len() > 16 * upper.len() {
+            while let Some(&(j, value)) = upper.first() {
+                let delta = multiplier * value;
+                if delta != C::ZERO {
+                    let Ok(k) = target.binary_search_by_key(&j, |entry| entry.0) else {
+                        break;
+                    };
+                    let v = target[k].1 - delta;
+                    if v == C::ZERO {
+                        break;
+                    }
+                    if !v.is_finite() {
+                        return Err(singular(label));
+                    }
+                    target[k].1 = v;
+                }
+                upper = &upper[1..];
+            }
+            if upper.is_empty() {
+                return Ok(());
+            }
+        }
+        let source = target.make_contiguous();
+        let result = &mut self.scratch;
+        result.clear();
+        let mut k = 0;
+        for &(j, value) in upper {
+            let delta = multiplier * value;
+            if delta == C::ZERO {
+                continue;
+            }
+            // Keep the original arithmetic and update order, including
+            // exact zero cancellations and the cumulative fill budget.
+            while k < source.len() && source[k].0 < j {
+                result.push(source[k]);
+                k += 1;
+            }
+            if k < source.len() && source[k].0 == j {
+                let v = source[k].1 - delta;
+                if !v.is_finite() {
+                    return Err(singular(label));
+                }
+                if v == C::ZERO {
+                    self.columns.rows[j].remove(&i);
+                } else {
+                    result.push((j, v));
+                }
+                k += 1;
+            } else {
+                if !delta.is_finite() {
+                    return Err(singular(label));
+                }
+                self.remaining = self
+                    .remaining
+                    .checked_sub(1)
+                    .ok_or("sparse LU fill budget exceeded")?;
+                result.push((j, -delta));
+                self.columns.rows[j].insert(i);
+            }
+        }
+        result.extend_from_slice(&source[k..]);
+        target.clear();
+        target.extend(result.iter().copied());
+        Ok(())
+    }
+}
+
 impl Factors {
     fn factor(
         original: Vec<Row>,
@@ -152,20 +254,23 @@ impl Factors {
         entries: usize,
         mut work: usize,
     ) -> Result<Self, String> {
-        let mut remaining = entries
+        let remaining = entries
             .checked_sub(original.iter().map(Row::len).sum())
             .ok_or("sparse matrix entry budget exceeded")?;
-        let mut a = original.clone();
+        let mut a: Vec<VecDeque<Entry>> = original
+            .iter()
+            .map(|r| r.iter().map(|(&j, &v)| (j, v)).collect())
+            .collect();
         let mut scales = Vec::with_capacity(a.len());
         for (i, row) in a.iter_mut().enumerate() {
-            let scale = row.values().map(|z| z.norm()).fold(0., f64::max);
+            let scale = row.iter().map(|(_, z)| z.norm()).fold(0., f64::max);
             if scale == 0. {
                 return Err(format!(
                     "unconstrained {} (floating node or invalid branch)",
                     labels[i]
                 ));
             }
-            for value in row.values_mut() {
+            for (_, value) in row {
                 *value /= scale;
                 if !value.is_finite() {
                     return Err("non-finite matrix coefficient".into());
@@ -174,73 +279,50 @@ impl Factors {
             scales.push(scale);
         }
 
-        let mut columns = Columns::new(&a);
+        let mut elimination = Elimination {
+            columns: Columns::new(&original),
+            remaining,
+            scratch: Vec::new(),
+        };
         let mut pivots = Vec::with_capacity(a.len());
-        while let Some((col, mut affected)) = columns.pop() {
+
+        while let Some((col, mut affected)) = elimination.columns.pop() {
             // Scaled partial pivoting in this column. Break equal-magnitude
             // ties by shortest row, then prefer the original diagonal.
             let row = affected
                 .iter()
                 .copied()
                 .max_by(|&i, &j| {
-                    a[i][&col]
+                    a[i][position(&a[i], col)]
+                        .1
                         .norm_sqr()
-                        .total_cmp(&a[j][&col].norm_sqr())
+                        .total_cmp(&a[j][position(&a[j], col)].1.norm_sqr())
                         .then_with(|| a[j].len().cmp(&a[i].len()))
                         .then_with(|| (i == col).cmp(&(j == col)))
                 })
                 .ok_or_else(|| singular(&labels[col]))?;
             affected.remove(&row);
             let mut pivot = std::mem::take(&mut a[row]);
-            let diagonal = pivot.remove(&col).unwrap();
+            let diagonal = pivot.remove(position(&pivot, col)).unwrap().1;
             if diagonal.norm() < 32. * f64::EPSILON {
                 return Err(singular(&labels[col]));
             }
             work = work
                 .checked_sub(affected.len().saturating_mul(pivot.len()))
                 .ok_or("sparse LU update budget exceeded")?;
-            let upper: Vec<_> = pivot.into_iter().collect();
-            for &(j, _) in &upper {
-                columns.update(j, row, false);
-            }
+            let upper: Vec<Entry> = pivot.into();
+            elimination.columns.begin_pivot(&upper, row);
             let mut lower = Vec::with_capacity(affected.len());
             for i in affected {
                 let target = &mut a[i];
-                let multiplier = target.remove(&col).unwrap() / diagonal;
+                let multiplier = target.remove(position(target, col)).unwrap().1 / diagonal;
                 if !multiplier.is_finite() {
                     return Err(singular(&labels[col]));
                 }
                 lower.push((i, multiplier));
-                for &(j, value) in &upper {
-                    let delta = multiplier * value;
-                    if delta == C::ZERO {
-                        continue;
-                    }
-                    match target.entry(j) {
-                        std::collections::btree_map::Entry::Occupied(mut e) => {
-                            let v = e.get_mut();
-                            *v -= delta;
-                            if !v.is_finite() {
-                                return Err(singular(&labels[col]));
-                            }
-                            if *v == C::ZERO {
-                                e.remove();
-                                columns.update(j, i, false);
-                            }
-                        }
-                        std::collections::btree_map::Entry::Vacant(e) => {
-                            if !delta.is_finite() {
-                                return Err(singular(&labels[col]));
-                            }
-                            remaining = remaining
-                                .checked_sub(1)
-                                .ok_or("sparse LU fill budget exceeded")?;
-                            e.insert(-delta);
-                            columns.update(j, i, true);
-                        }
-                    }
-                }
+                elimination.merge(target, i, &upper, multiplier, &labels[col])?;
             }
+            elimination.columns.end_pivot(&upper);
             pivots.push(Pivot {
                 row,
                 col,

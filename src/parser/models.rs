@@ -226,6 +226,9 @@ pub(super) fn element_at(
                     return Err(format!("{name} JS*AD saturation current out of range"));
                 }
             }
+            if model.body.junction.transit > 0. && model.body.is == 0. {
+                return Err(format!("{name} requires a conducting body junction for TT"));
+            }
             model.body = model.body.at_temperature(temperature)?;
             if cj > 0. && ad > 0. {
                 model.body.junction.c0 = scaled_capacitance(name, "drain junction", cj, ad)?;
@@ -336,11 +339,11 @@ pub(crate) fn parse_model(args: &[&str]) -> Parsed<(String, Model)> {
         ],
         "npn" | "pnp" => &[
             "is", "bf", "br", "nf", "nr", "cje", "vje", "mje", "cjc", "vjc", "mjc", "fc", "tf",
-            "tr", "kf", "af",
+            "tr", "kf", "af", "ikf", "ikr",
         ],
         "nmos" | "pmos" => &[
             "level", "kp", "vto", "lambda", "cgso", "cgdo", "cgbo", "tox", "cbd", "cj", "pb", "mj",
-            "fc", "kf", "af", "nlev", "is", "js",
+            "fc", "kf", "af", "nlev", "is", "js", "nfactor", "n", "tt",
         ],
         "opamp" => &["aol", "rout", "gbw", "en", "in", "fcorner"],
         _ => return Err(format!("unsupported model type {kind}")),
@@ -357,8 +360,11 @@ pub(crate) fn parse_model(args: &[&str]) -> Parsed<(String, Model)> {
             "m" | "mje" | "mjc" | "mj" | "fc" => (0.0..1.0).contains(&value),
             "vto" | "vt" | "von" | "voff" | "xti" => true,
             "rs" | "isr" => value >= 0.,
-            "ikf" if value != 0. => return Err("only IKF=0 is supported for diodes".into()),
-            "ikf" => true,
+            "ikf" if kind == "d" && value != 0. => {
+                return Err("only IKF=0 is supported for diodes".into());
+            }
+            "ikf" | "ikr" => value == 0. || (value > 0. && value.recip().is_finite()),
+            "nfactor" => (1.0..=10.).contains(&value),
             "vh" => value == 0.,
             _ => value > 0.,
         };
@@ -446,6 +452,8 @@ pub(crate) fn parse_model(args: &[&str]) -> Parsed<(String, Model)> {
                 },
                 bf: get("bf", 100.),
                 br: get("br", 1.),
+                ikf: get("ikf", 0.),
+                ikr: get("ikr", 0.),
             })
         }
         "nmos" | "pmos" => {
@@ -457,6 +465,7 @@ pub(crate) fn parse_model(args: &[&str]) -> Parsed<(String, Model)> {
                 channel: Mos {
                     flicker,
                     nlev: get("nlev", 2.) as u8,
+                    nfactor: get("nfactor", 0.),
                     sign,
                     threshold: sign * get("vto", 0.),
                     beta: get("kp", 2e-5),
@@ -470,7 +479,7 @@ pub(crate) fn parse_model(args: &[&str]) -> Parsed<(String, Model)> {
                         // Preserve the channel-only DC law of legacy decks.
                         // Explicit JS enables the MOS1 default lumped fallback.
                         is: get("is", if params.contains_key("js") { 1e-14 } else { 0. }),
-                        n: 1.,
+                        n: get("n", 1.),
                         isr: 0.,
                         nr: 2.,
                         flicker: Flicker { kf: 0., af: 1. },
@@ -479,7 +488,7 @@ pub(crate) fn parse_model(args: &[&str]) -> Parsed<(String, Model)> {
                             potential: get("pb", 0.8),
                             grading: get("mj", 0.5),
                             fc,
-                            transit: 0.,
+                            transit: get("tt", 0.),
                         },
                     },
                 },

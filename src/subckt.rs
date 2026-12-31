@@ -60,6 +60,7 @@ impl Line<'_> {
 #[derive(Default)]
 struct Scope<'a> {
     name: &'a str,
+    builtin: bool,
     pins: Vec<&'a str>,
     lines: Vec<Line<'a>>,
     models: HashMap<String, Model>,
@@ -77,7 +78,7 @@ fn valid_name(s: &str) -> bool {
 }
 
 impl<'a> Scope<'a> {
-    fn definition(line: Line<'a>) -> Res<Self> {
+    fn definition(line: Line<'a>, builtin: bool) -> Res<Self> {
         let [_, name, pins @ ..] = line.words.as_slice() else {
             return Err(line.error("expected .subckt name pins"));
         };
@@ -92,6 +93,7 @@ impl<'a> Scope<'a> {
         }
         Ok(Self {
             name,
+            builtin,
             pins: pins.to_vec(),
             parameters: line.assignments,
             ..Self::default()
@@ -171,9 +173,17 @@ impl<'a> Scope<'a> {
                 let sub = defs
                     .get(&target.to_ascii_lowercase())
                     .ok_or_else(|| line.error(format!("unknown subcircuit {target}")))?;
-                line.assignments
+                let overrides = line
+                    .assignments
                     .overrides(&sub.parameters, frame, budget)
                     .map_err(|e| line.error(e))?;
+                if sub.builtin {
+                    let values = sub
+                        .parameters
+                        .resolve(frame.globals, overrides, budget)
+                        .map_err(|e| line.error(e))?;
+                    validate_analog(sub.name, &values).map_err(|e| line.error(e))?;
+                }
                 if w.len() - 2 != sub.pins.len() {
                     return Err(line.error(format!(
                         "{} expects {} pins",
@@ -331,6 +341,9 @@ impl Output {
                     .parameters
                     .resolve(frame.globals, overrides, &mut self.budget)
                     .map_err(|e| line.error(e))?;
+                if sub.builtin {
+                    validate_analog(sub.name, &locals).map_err(|e| line.error(e))?;
+                }
                 self.emit(
                     defs,
                     sub,
@@ -394,12 +407,31 @@ impl Output {
     }
 }
 
+fn validate_analog(name: &str, values: &Values) -> Res<()> {
+    for (key, &v) in values {
+        let valid = match key.as_str() {
+            "vos" | "voff" | "von" => true,
+            "head" | "hyst" => v >= 0.,
+            "mismatch" => v > -1.,
+            _ => v > 0.,
+        };
+        if !valid {
+            return Err(format!("{name} invalid parameter {key}"));
+        }
+    }
+    if name == "CC_TRACK" && (values["ron"] >= values["roff"] || values["von"] <= values["voff"]) {
+        return Err("CC_TRACK requires RON < ROFF and VON > VOFF".into());
+    }
+    Ok(())
+}
+
 pub(crate) fn expand(text: &str) -> Res<Cow<'_, str>> {
     let mut lines = text.lines();
     let title = lines.next().unwrap_or("");
     let hierarchical = lines.clone().any(|raw| {
         let s = raw.trim_start();
         s.starts_with(['x', 'X'])
+            || s.get(..4).is_some_and(|w| w.eq_ignore_ascii_case(".use"))
             || s.get(..5).is_some_and(|w| w.eq_ignore_ascii_case(".ends"))
             || s.get(..7)
                 .is_some_and(|w| w.eq_ignore_ascii_case(".subckt"))
@@ -419,12 +451,41 @@ pub(crate) fn expand(text: &str) -> Res<Cow<'_, str>> {
     {
         return Ok(Cow::Borrowed(text));
     }
-    let logical = statements::logical_lines(lines)?;
+    let mut logical = statements::logical_lines(lines)?;
+    // A single opt-in, compiled-in library. Never resolve user paths or
+    // commands. The usual parser binds names, validates and budgets each X.
+    let mut import_line = None;
+    if let Some(i) = logical.iter().position(|(_, line)| {
+        line.split_whitespace()
+            .next()
+            .is_some_and(|s| s.eq_ignore_ascii_case(".use"))
+    }) {
+        let (line, raw) = &logical[i];
+        let mut fields = raw.split_whitespace().skip(1);
+        if !fields
+            .next()
+            .is_some_and(|s| s.eq_ignore_ascii_case("analog"))
+            || fields.next().is_some()
+        {
+            return Err(format!("line {line}: expected .use analog"));
+        }
+        let builtins = statements::logical_lines(include_str!("subckt/analog.cir").lines())?;
+        let origin = *line;
+        import_line = Some(origin);
+        logical.splice(i..=i, builtins.into_iter().map(|(_, line)| (origin, line)));
+    }
     let mut root = Scope::default();
     let mut current: Option<Scope<'_>> = None;
     let mut defs = Definitions::new();
     let mut ended = false;
     for (number, raw) in &logical {
+        if raw
+            .split_whitespace()
+            .next()
+            .is_some_and(|s| s.eq_ignore_ascii_case(".use"))
+        {
+            return Err(format!("line {number}: duplicate .use analog"));
+        }
         if ended {
             return Err(format!("line {number}: unexpected data after .end"));
         }
@@ -448,7 +509,7 @@ pub(crate) fn expand(text: &str) -> Res<Cow<'_, str>> {
                 if current.is_some() {
                     return Err(line.error("nested .subckt definitions are unsupported"));
                 }
-                current = Some(Scope::definition(line)?);
+                current = Some(Scope::definition(line, Some(*number) == import_line)?);
             }
             ".ends" => {
                 let sub = current

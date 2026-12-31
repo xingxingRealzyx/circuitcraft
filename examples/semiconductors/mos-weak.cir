@@ -1,0 +1,10 @@
+NMOS from weak to strong inversion, bulk shorted to source
+VD d 0 .8
+VG g 0 DC .45 AC 1 PWL(0 .2 10n .2 110n .9 210n .2)
+M1 d g 0 0 nf W=10u L=2u
+.model nf NMOS(VTO=.6 KP=100u NFACTOR=1.5 TOX=10n)
+.op
+.dc VG 0 1.2 .005
+.ac dec 10 1k 1g
+.tran 250p 210n
+.end

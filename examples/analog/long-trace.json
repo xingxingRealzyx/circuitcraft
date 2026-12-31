@@ -1,0 +1,7 @@
+{
+  "netlist": "Long RC warm-up followed by a brief disturbance\nVstep in 0 PWL(0 0 100u 3.3 230m 3.3 230.05m 2.8 230.06m 3.3 250m 3.3)\nR1 in out 1k\nC1 out 0 100n\n.tran 1u 250m\n.end\n",
+  "integration": "gear",
+  "voltages": ["in","out"],
+  "currents": ["C1"],
+  "capture": {"start_s": 0.22, "end_s": 0.25, "stride": 200}
+}

@@ -1,0 +1,9 @@
+Hysteretic comparator with a subthreshold reversal and finite propagation
+.use analog
+Vpos hi 0 3.3
+Vref ref 0 1.5
+Vin in 0 PWL(0 1 10u 2 15u 1.49 18u 1.51 28u 1 32u 1)
+Xdetect in ref out hi 0 CC_CMP hyst=100m tp=100n span=1m
+Rload out 0 100k
+.tran 10n 32u
+.end

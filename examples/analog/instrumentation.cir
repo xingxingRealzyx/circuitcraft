@@ -1,0 +1,14 @@
+Bridge monitor, nominal differential gain 11 with 1.65 V reference
+.use analog
+Vpos hi 0 3.3
+Vref ref 0 1.65
+Vcm cm 0 1.4
+Vdiff diff 0 DC 0.01 AC 1
+Ep p cm diff 0 0.5
+En n cm diff 0 -0.5
+Xfront p n ref out hi 0 CC_INA rf=10k rg=2k
+Rload out 0 100k
+.op
+.dc Vdiff -0.1 0.1 0.01
+.ac dec 12 100 10meg
+.end

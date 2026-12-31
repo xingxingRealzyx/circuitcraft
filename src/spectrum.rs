@@ -1,4 +1,5 @@
 //! Spectra and harmonic distortion of uniform voltage or current records.
+mod quality;
 use crate::{
     Analysis, Backend, MatrixInfo, Solver, StepControl,
     axis::MAX_POINTS,
@@ -6,6 +7,8 @@ use crate::{
     study::Probe,
 };
 use num_complex::Complex64 as C;
+pub use quality::{BandQuality, Intermodulation, Product, Quality};
+use quality::{QualityRequest, TwoTone};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::f64::consts::{PI, TAU};
@@ -31,6 +34,8 @@ pub enum Origin {
         target: String,
         reference: Option<String>,
         extra_breakpoints: usize,
+        #[serde(skip_serializing_if = "unit_stride")]
+        stride: usize,
     },
 }
 
@@ -52,6 +57,10 @@ pub struct Report {
     pub rms: f64,
     pub bins: Vec<Tone>,
     pub harmonics: Option<Harmonics>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub quality: Option<Quality>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub intermodulation: Option<Intermodulation>,
     pub warnings: Vec<String>,
 }
 
@@ -87,7 +96,15 @@ pub fn solve_with_backend(input: &str, backend: Backend) -> Result<Report, Strin
         source,
         window,
         harmonics,
+        quality,
+        intermodulation,
     } = serde_json::from_str(input).map_err(|e| format!("invalid spectrum request: {e}"))?;
+    if intermodulation.is_some() && (harmonics.is_some() || quality.is_some()) {
+        return Err("intermodulation needs a separate two-tone record".into());
+    }
+    if let Some(spec) = &quality {
+        spec.check(harmonics.as_ref().map(|h| h.fundamental_hz))?;
+    }
     if let Some(Fit {
         fundamental_hz,
         max_order,
@@ -103,6 +120,11 @@ pub fn solve_with_backend(input: &str, backend: Backend) -> Result<Report, Strin
         return Err("invalid sampling frequency or duration".into());
     }
     let mut warnings = Vec::new();
+    if let Origin::Transient { stride, .. } = &record.origin
+        && *stride > 1
+    {
+        warnings.push(format!("Transient samples use stride {stride} without a digital anti-alias filter. Check the analog bandwidth."));
+    }
     if let Origin::Transient {
         extra_breakpoints, ..
     } = &record.origin
@@ -112,6 +134,11 @@ pub fn solve_with_backend(input: &str, backend: Backend) -> Result<Report, Strin
             "{extra_breakpoints} off-grid source breakpoints excluded from the FFT. Reduce the transient output step to resolve fast edges."
         ));
     }
+    // The FFT, harmonics and quality measurement use the same ADC codes.
+    let adc = quality
+        .as_ref()
+        .map(|s| s.sample(&mut record.values))
+        .transpose()?;
     // Keep both the FFT butterflies and sum-of-squares bounded on every input.
     let scale = record.values.iter().map(|x| x.abs()).fold(0., f64::max);
     if scale != 0. {
@@ -122,6 +149,13 @@ pub fn solve_with_backend(input: &str, backend: Backend) -> Result<Report, Strin
     let x = &record.values;
     let mean = x.iter().sum::<f64>() / n as f64;
     let rms = (x.iter().map(|v| v * v).sum::<f64>() / n as f64).sqrt();
+    let quality = quality
+        .zip(adc)
+        .map(|(s, a)| s.measure(x, scale, bin_hz, a, &mut warnings))
+        .transpose()?;
+    let intermodulation = intermodulation
+        .map(|s| s.measure(x, scale, bin_hz, &mut warnings))
+        .transpose()?;
     let harmonics = harmonics
         .map(|spec| fit(x, scale, mean, bin_hz, spec, &mut warnings))
         .transpose()?;
@@ -163,6 +197,8 @@ pub fn solve_with_backend(input: &str, backend: Backend) -> Result<Report, Strin
         rms: rms * scale,
         bins,
         harmonics,
+        quality,
+        intermodulation,
         warnings,
     })
 }
@@ -174,6 +210,8 @@ struct Request {
     #[serde(default)]
     window: Window,
     harmonics: Option<Fit>,
+    quality: Option<QualityRequest>,
+    intermodulation: Option<TwoTone>,
 }
 
 #[derive(Deserialize)]
@@ -200,7 +238,17 @@ enum Source {
         #[serde(default)]
         start_s: f64,
         stop_s: Option<f64>,
+        #[serde(default = "default_stride")]
+        stride: usize,
     },
+}
+
+fn default_stride() -> usize {
+    1
+}
+
+fn unit_stride(stride: &usize) -> bool {
+    *stride == 1
 }
 
 struct Record {
@@ -263,6 +311,7 @@ impl Source {
                 reference,
                 start_s,
                 stop_s,
+                stride,
             } => {
                 let circuit = crate::parse_deck(&netlist)?;
                 let [Analysis::Tran { step, stop }] = circuit.analyses.as_slice() else {
@@ -284,7 +333,10 @@ impl Source {
                 };
                 let first = index(start_s)?;
                 let end = index(stop_s.unwrap_or(stop))?;
-                sample_count(end.saturating_sub(first))?;
+                if stride == 0 {
+                    return Err("spectrum stride must be a positive integer".into());
+                }
+                sample_count(end.saturating_sub(first).div_ceil(stride))?;
                 let matches = |s: &&String| !s.starts_with('@') && s.eq_ignore_ascii_case(&target);
                 let target = match probe {
                     Probe::Voltage => circuit.nodes.iter().skip(1).find(matches),
@@ -369,13 +421,17 @@ impl Source {
                     target,
                     reference,
                     extra_breakpoints: count - values.len(),
+                    stride,
                 };
+                if stride > 1 {
+                    values = values.into_iter().step_by(stride).collect();
+                }
                 Ok(Record {
                     values,
                     probe,
                     origin,
                     start_s: first as f64 * step,
-                    rate: step.recip(),
+                    rate: (step * stride as f64).recip(),
                 })
             }
         }

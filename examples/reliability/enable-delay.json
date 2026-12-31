@@ -1,0 +1,18 @@
+{
+  "netlist": "RC enable ramp\nVIN bus 0 DC 0 PWL(0 3.3 2m 3.3)\nR1 bus en 10k TC1=100u\nC1 en 0 100n\n.tran 2u 2m\n.end\n",
+  "target": "en",
+  "study": {
+    "kind": "corners",
+    "parts": [
+      {"reference":"R1", "tolerance_pct":1},
+      {"reference":"C1", "tolerance_pct":10, "tc_ppm_per_c":-250}
+    ],
+    "temperatures_c": [-40, 27, 85],
+    "workers": 4,
+    "probe": "voltage",
+    "measure": "first_rise",
+    "threshold": 2,
+    "lower": 0.00082,
+    "upper": 0.00104
+  }
+}

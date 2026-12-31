@@ -2,11 +2,12 @@
 //! inversion uses two such branches with the same source return. The charge
 //! on a terminal may depend on another voltage, so a reciprocal two-node
 //! capacitor cannot generally represent the small-signal Jacobian.
-use super::{C, Diode, Element, History, Kind, Matrix, Mode, TAU, channel};
-use crate::circuit::Mos;
+use super::{C, Diode, Element, History, Kind, Matrix, Mode, TAU};
+use crate::circuit::{Bipolar, Mos};
 
 enum Law<'a> {
     Junction(&'a Diode, f64),
+    Base(&'a Bipolar),
     Gate(&'a Mos),
     Drain(&'a Mos),
 }
@@ -51,7 +52,9 @@ impl<'a> Charge<'a> {
                 add("j", p, n, n, Law::Junction(d, 1.), true);
             }
             Kind::Q { base, model } => {
-                if model.forward.junction.enabled() {
+                if model.forward.junction.transit > 0. && (model.ikf > 0. || model.ikr > 0.) {
+                    add("be", *base, n, p, Law::Base(model), false);
+                } else if model.forward.junction.enabled() {
                     add(
                         "be",
                         *base,
@@ -100,6 +103,9 @@ impl<'a> Charge<'a> {
         let Law::Drain(m) = self.law else {
             return false;
         };
+        if m.nfactor > 0. {
+            return false;
+        }
         let overdrive = |x| {
             let (ds, gs) = self.voltages(x);
             m.sign * gs - m.threshold - (m.sign * ds).min(0.)
@@ -117,11 +123,26 @@ impl<'a> Charge<'a> {
                 let (q, c) = d.junction.charge_and_slope(sign * v, Some(*d))?;
                 [sign * q, c, 0.]
             }
+            Law::Base(m) => {
+                let be = m.sign * v;
+                let bc = m.sign * (x[self.p].re - x[self.control].re);
+                let (f, gf) = m.forward.current_and_slope(be)?;
+                let (r, gr) = m.reverse.current_and_slope(bc)?;
+                let [qb, qf, qr] = m.base_factor(f, gf, r, gr)?;
+                let mut depletion = m.forward.junction;
+                let tf = depletion.transit;
+                depletion.transit = 0.;
+                let (q, c) = depletion.charge_and_slope(be, None)?;
+                let diffusion = tf * (f / qb);
+                let dbe = (tf * gf - diffusion * qf) / qb;
+                let dbc = -diffusion * qr / qb;
+                // The branch coordinates are Vbe and Vce, Vbc=Vbe-Vce.
+                [m.sign * (q + diffusion), c + dbe + dbc, -dbc]
+            }
             Law::Gate(m) | Law::Drain(m) => {
                 let gate = matches!(self.law, Law::Gate(_));
                 let (gs, ds) = if gate { (v, u) } else { (u, v) };
-                let [g, d] =
-                    channel::terminal_charges(m.sign * gs - m.threshold, m.sign * ds, m.cox_wl);
+                let [g, d] = m.charges(m.sign * gs - m.threshold, m.sign * ds);
                 if gate {
                     [m.sign * g[0], g[1], g[2]]
                 } else {
@@ -139,16 +160,27 @@ impl<'a> Charge<'a> {
     /// current bias. A reverse-saturated diffusion law can yield dQ/dV
     /// near 1e-200 even though Q has already rounded to -TT*IS. Such a
     /// derivative would force an unrelated inductor to start at ~1e-100 s.
+    /// A deep-cutoff continuous channel likewise has an exponentially
+    /// small tail, below machine precision relative to its oxide capacitance.
     /// The actual Jacobian, charge integration and error tests are unchanged.
     pub(super) fn seed_capacitance(&self, x: &[C]) -> Result<f64, String> {
         let [q, dv, du] = self.tangent(x)?;
-        if let Law::Junction(d, _) = self.law
-            && d.junction.c0 == 0.
-            && dv.abs() * d.n * d.vt <= f64::EPSILON * q.abs()
-        {
+        let cap = dv.abs().max(du.abs());
+        let d = match self.law {
+            Law::Junction(d, _) => d,
+            Law::Base(model) => &model.forward,
+            Law::Gate(m) | Law::Drain(m) => {
+                return Ok(if m.nfactor > 0. && cap <= f64::EPSILON * m.cox_wl {
+                    0.
+                } else {
+                    cap
+                });
+            }
+        };
+        if d.junction.c0 == 0. && cap * d.n * d.vt <= f64::EPSILON * q.abs() {
             return Ok(0.);
         }
-        Ok(dv.abs().max(du.abs()))
+        Ok(cap)
     }
 
     pub(super) fn tangent(&self, x: &[C]) -> Result<[f64; 3], String> {
