@@ -6,6 +6,10 @@ Use the public preview for Apple silicon Macs. Windows and Intel Mac installers 
 
 本预览包适用于 Apple 芯片 Mac。该版本暂未提供 Windows 和 Intel Mac 安装包。发布页尚未提供下列附件时，可按源码指南自行构建。
 
+For the independent [development workbench](docs/desktop.md), build from source. The steps below cover the CLI preview.
+
+独立[桌面工作台](docs/desktop.md)目前从源码构建。下文适用于 CLI 预览包。
+
 ## 1. Verify the archive / 校验下载
 
 Choose **v0.6.0-preview.1** on the Releases page. Save both files from the same release to a new folder. Run the following command in that folder before opening the ZIP.

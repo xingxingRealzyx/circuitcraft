@@ -6,6 +6,10 @@ CircuitCraft is a Rust library and command-line circuit solver. It reads a docum
 
 The development CLI supports [RV32 and 74HC functional simulation](docs/digital.md). The [TTL32 example](examples/ttl32/) runs a bare-metal program on an autonomous 74HC pin netlist. The [64 MiB SRAM and parallel NOR configuration](examples/ttl32/README.md#linux-扩展板) runs the no-MMU Linux kernel on the pin netlist. The 500 kHz dual-read board reaches a Buildroot shell with a 20 Hz kernel and the original root filesystem. The pinned 100 Hz image still stalls in the periodic timer handler. The optional [peripheral board](examples/ttl32/PERIPHERALS.md) adds 32 GPIO lines, SPI storage, I²C, PS/2 keyboard input and a VGA daughterboard. The Rust functional simulator runs separately.
 
+## macOS workbench from source
+
+On a Mac with the command line developer tools and Rust installed, run `bash app/build.sh` followed by `open target/desktop/CircuitCraft.app`. This [local development build](docs/desktop.md) bundles the solver and 16 examples. Inspect waveforms with two cursors, measure spectra, compare runs and view [long mixed-signal captures](docs/mixed.md). A matching PCBCraft build can open a read-only probe snapshot and receive a selected probe back. The desktop app is separate from the 0.6.0 preview archive.
+
 ## Development CLI
 
 Build the current source for the commands below. The released 0.6.0 preview and desktop integration have separate feature sets.
@@ -59,7 +63,7 @@ The [reset fixture](examples/orion-reset.cir) charges 1 µF through 10 kΩ from 
 - Supported elements include passive RLC, independent sources, voltage-controlled voltage sources, diodes, level-1 MOSFETs, bipolar transistors, a single-pole op-amp and [hierarchical subcircuits](docs/subcircuits.md). Check [charge and switching models](docs/charge.md) before interpreting device waveforms. External model includes, arbitrary vendor syntax and control scripts are unsupported.
 - The development source supports level-1 MOS body conduction with bulk tied to source. Specify `IS` in amperes, or `JS` in A/m² with positive `AD` and `AS` in m². Omit both model parameters to preserve the earlier behavior. The model omits body-diode reverse recovery and breakdown.
 - A `circuitcraft.result/1` report lists analyses in input order. The horizontal coordinates are `values` for DC, `frequency_hz` for AC and `time_s` for transients. AC samples are real/imaginary pairs. [Noise reports](docs/noise.md) include spectra and integrated contributions.
-- The [matrix backend](docs/matrix.md) selects dense solving up to 256 unknowns and sparse solving from 257 to 8,192. The unknown count includes internal device states.
+- The [matrix backend](docs/matrix.md) selects dense solving up to 256 unknowns and sparse solving from 257 to 32,768 in the development build. Fill, work and recording limits also apply. The unknown count includes internal device states.
 
 ## Further examples
 
@@ -72,7 +76,7 @@ The [reset fixture](examples/orion-reset.cir) charges 1 µF through 10 kΩ from 
 | Clock the 74HC circuit | [TTL32](examples/ttl32/) | `python3 examples/ttl32/hardware.py` |
 | Run the RV32 reference | [TTL32](examples/ttl32/) | `target/release/circuitcraft rv32 examples/ttl32/smoke.json > target/ttl32.json` |
 
-For integration, call `circuitcraft::check` and `circuitcraft::solve` in Rust or use [PCBCraft schematic simulation](https://github.com/xingxingRealzyx/pcbcraft-public/blob/main/docs/circuit-simulation.md). CircuitCraft has no standalone GUI. The [parameter study guide](docs/study.md), [sparse benchmarks](docs/sparse-benchmark.md) and [noise comparisons](docs/noise-reference.md) describe the numerical checks and limits. The ngspice comparison tools are optional.
+For integration, call `circuitcraft::check` and `circuitcraft::solve` in Rust or use [PCBCraft schematic simulation](https://github.com/xingxingRealzyx/pcbcraft/blob/main/docs/circuit-simulation.md). The [parameter study guide](docs/study.md), [sparse benchmarks](docs/sparse-benchmark.md) and [noise comparisons](docs/noise-reference.md) describe the numerical checks and limits. The ngspice comparison tools are optional.
 
 ## Development and licensing
 
@@ -80,4 +84,4 @@ The `main` branch of [this public repository](https://github.com/xingxingRealzyx
 
 Original code is released under [GNU GPL version 3 only](LICENSE) (`GPL-3.0-only`), without warranty. Dependencies and third-party assets retain their own terms. See the [third-party notices](THIRD_PARTY_NOTICES.md). Separately obtained part libraries, models and datasets are outside this license.
 
-[PCBCraft](https://github.com/xingxingRealzyx/pcbcraft-public) · [EMCraft](https://github.com/xingxingRealzyx/emcraft-public) · [ArrayCraft](https://github.com/xingxingRealzyx/arraycraft)
+[PCBCraft](https://github.com/xingxingRealzyx/pcbcraft) · [EMCraft](https://github.com/xingxingRealzyx/emcraft) · [ArrayCraft](https://github.com/xingxingRealzyx/arraycraft)

@@ -1,0 +1,22 @@
+{
+  "netlist": "Hysteretic control after a long warm-up\nVdrive drive 0 DC 0\nRfeed drive sense 1k\nC1 sense 0 1u\nIload sense 0 PWL(0 0 200m 0 200.1m 500u)\n.tran 4u 400m\n.end",
+  "period_s": 0.0001,
+  "transition_s": 0.00001,
+  "inputs": [
+    {"name":"hot","node":"sense","low_v":1.4,"high_v":1.8}
+  ],
+  "gates": [
+    {"name":"heat","op":"not","inputs":["hot"]}
+  ],
+  "outputs": [
+    {"source":"Vdrive","signal":"heat","low":0,"high":3.3}
+  ],
+  "capture": {
+    "start_s":0.38,
+    "stride":13,
+    "voltages":["drive","sense"],
+    "currents":["Iload"],
+    "digital":["heat"],
+    "repeat":{"period_ticks":8, "max_delta_v":1e-6, "max_delta_a":1e-9}
+  }
+}

@@ -274,10 +274,12 @@ M1 d g 0 0 f W=10u L=2u
             .contains("256")
     );
     assert_eq!(check(&deck(2729)).unwrap().matrix.unknowns, 8192);
-    assert!(check(&deck(2730)).unwrap_err().contains("8192"));
+    assert_eq!(check(&deck(2730)).unwrap().matrix.unknowns, 8195);
+    assert_eq!(check(&deck(10921)).unwrap().matrix.unknowns, 32768);
+    assert!(check(&deck(10922)).unwrap_err().contains("32768"));
     // Each saturated cell draws 250 µA, with gm = 0.5 mS. At fixed drain
     // bias the AC drive moves channel charge, not drain-junction charge.
-    for count in [2, 84, 2729] {
+    for count in [2, 84, 2729, 10921] {
         let report = solve(&deck(count)).unwrap();
         let [Op { data }, Ac { data: ac, .. }] = &report.analyses[..] else {
             panic!()

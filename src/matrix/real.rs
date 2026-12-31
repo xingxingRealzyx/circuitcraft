@@ -10,15 +10,19 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Default)]
 pub(crate) struct Reuse(RefCell<Option<Plan>>, pub(crate) std::cell::Cell<usize>);
 
+// Index n denotes the RHS. It fits alongside all unknowns in u16.
+type Stamp = (u16, u16, f64);
+
 pub(super) struct Real {
     n: usize,
-    data: Vec<(usize, usize, f64)>,
+    data: Vec<Stamp>,
 }
 struct Plan {
     // Ordered input stamps include structural zeros and duplicate adds.
-    pattern: Vec<(usize, usize)>,
-    destinations: Vec<usize>,
-    slots: Vec<(usize, usize)>,
+    // (row, column, destination in matrix or RHS). Row and column include
+    // the RHS sentinel n. Slot indices also include structural fill.
+    pattern: Vec<(u16, u16, u32)>,
+    slots: Vec<(u16, u16)>,
     pivots: Vec<Pivot>,
     scales: Vec<f64>,
     factors: Vec<f64>,
@@ -26,13 +30,20 @@ struct Plan {
     rhs: Vec<f64>,
     work: Vec<f64>,
 }
+const _: () = assert!(super::MAX_UNKNOWNS <= u16::MAX as usize);
+const MAX_SLOTS: usize = 524_288;
+const MAX_PRODUCTS: usize = 2_000_000;
+const _: () = assert!(MAX_SLOTS <= u32::MAX as usize);
+
 struct Pivot {
     row: usize,
     col: usize,
     diag: usize,
     upper: Vec<(usize, usize)>,
     lower: Vec<(usize, usize)>,
-    updates: Vec<(usize, usize)>,
+    // One destination per lower × upper pair in their original order.
+    // The corresponding source slot already lives in the upper row.
+    updates: Vec<u32>,
 }
 
 impl Real {
@@ -43,8 +54,11 @@ impl Real {
         }
     }
     pub(super) fn add(&mut self, row: usize, col: usize, v: C) {
-        self.data
-            .push((row, col, if v.im == 0. { v.re } else { f64::NAN }));
+        self.data.push((
+            row as u16,
+            col as u16,
+            if v.im == 0. { v.re } else { f64::NAN },
+        ));
     }
     pub(super) fn solve(
         self,
@@ -62,35 +76,37 @@ impl Real {
         *slot = None;
         let mut a = Sparse::new(self.n);
         for &(i, j, v) in &self.data {
-            a.add(i, j, C::from(v));
+            a.add(i as usize, j as usize, C::from(v));
         }
         let x = a.solve(labels, cache)?;
-        let order = cache.order();
+        let order = cache.take_order();
         *slot = Plan::compile(&self.data, &order);
         Ok(x)
     }
 }
 impl Plan {
-    fn compile(data: &[(usize, usize, f64)], order: &[(usize, usize)]) -> Option<Self> {
+    fn compile(data: &[Stamp], order: &[(usize, usize)]) -> Option<Self> {
         let n = order.len();
+        if data.len() > MAX_SLOTS {
+            return None;
+        }
         let mut rows = vec![BTreeMap::new(); n];
         let mut cols = vec![BTreeSet::new(); n];
         let mut slots = Vec::new();
-        let mut destinations = Vec::with_capacity(data.len());
+        let mut pattern = Vec::with_capacity(data.len());
         let mut pivots = Vec::with_capacity(n);
-        if data.len() > 524288 {
-            return None;
-        }
         for &(i, j, _) in data {
-            if j == n {
-                destinations.push(i);
-                continue;
-            }
-            destinations.push(*rows[i].entry(j).or_insert_with(|| {
-                cols[j].insert(i);
-                slots.push((i, j));
-                slots.len() - 1
-            }));
+            let (i, j) = (i as usize, j as usize);
+            let dst = if j == n {
+                i
+            } else {
+                *rows[i].entry(j).or_insert_with(|| {
+                    cols[j].insert(i);
+                    slots.push((i as u16, j as u16));
+                    slots.len() - 1
+                })
+            };
+            pattern.push((i as u16, j as u16, dst as u32));
         }
         let entries = slots.len();
         let mut cost = 0usize;
@@ -113,19 +129,19 @@ impl Plan {
                 let m = rows[i].remove(&col)?;
                 lower.push((i, m));
                 cost += upper.len();
-                if cost > 2_000_000 {
+                if cost > MAX_PRODUCTS {
                     return None;
                 }
-                for &(j, k) in &upper {
+                for &(j, _) in &upper {
                     let dst = *rows[i].entry(j).or_insert_with(|| {
                         cols[j].insert(i);
-                        slots.push((i, j));
+                        slots.push((i as u16, j as u16));
                         slots.len() - 1
                     });
-                    if slots.len() > 524288 {
+                    if slots.len() > MAX_SLOTS {
                         return None;
                     }
-                    updates.push((dst, k));
+                    updates.push(dst as u32);
                 }
             }
             pivots.push(Pivot {
@@ -140,8 +156,7 @@ impl Plan {
         let size = slots.len();
         slots.truncate(entries);
         Some(Self {
-            pattern: data.iter().map(|&(i, j, _)| (i, j)).collect(),
-            destinations,
+            pattern,
             slots,
             pivots,
             scales: vec![0.; n],
@@ -151,7 +166,7 @@ impl Plan {
             work: vec![0.; n],
         })
     }
-    fn apply(&mut self, data: &[(usize, usize, f64)]) -> Option<Vec<C>> {
+    fn apply(&mut self, data: &[Stamp]) -> Option<Vec<C>> {
         if data.len() != self.pattern.len() {
             return None;
         }
@@ -159,23 +174,25 @@ impl Plan {
         self.rhs.fill(0.);
         self.matrix.fill(0.);
         self.scales.fill(0.);
-        for ((&(i, j, v), &key), &k) in data.iter().zip(&self.pattern).zip(&self.destinations) {
-            if (i, j) != key {
+        for (&(i, j, v), &(r, c, dst)) in data.iter().zip(&self.pattern) {
+            if (i, j) != (r, c) {
                 return None;
             }
-            if j == n {
+            let k = dst as usize;
+            if j as usize == n {
                 self.rhs[k] += v;
             } else {
                 self.matrix[k] += v;
             }
         }
         for (&(i, _), v) in self.slots.iter().zip(&self.matrix) {
+            let i = i as usize;
             self.scales[i] = self.scales[i].max(v.abs());
         }
         let a = &mut self.factors;
         a.fill(0.);
         for (k, &(i, _)) in self.slots.iter().enumerate() {
-            a[k] = self.matrix[k] / self.scales[i];
+            a[k] = self.matrix[k] / self.scales[i as usize];
         }
         let b = &mut self.work;
         for (i, v) in b.iter_mut().enumerate().skip(1) {
@@ -193,8 +210,9 @@ impl Plan {
                     return None;
                 }
                 b[row] -= m * b[p.row];
-                for &(d, s) in &p.updates[offset..offset + p.upper.len()] {
-                    a[d] -= m * a[s];
+                let targets = &p.updates[offset..offset + p.upper.len()];
+                for (&d, &(_, s)) in targets.iter().zip(&p.upper) {
+                    a[d as usize] -= m * a[s];
                 }
                 offset += p.upper.len();
             }
@@ -215,7 +233,8 @@ impl Plan {
             self.rhs[i] = v.abs();
         }
         for (&(i, j), &value) in self.slots.iter().zip(&self.matrix) {
-            let term = value / self.scales[i] * x[j].re;
+            let i = i as usize;
+            let term = value / self.scales[i] * x[j as usize].re;
             b[i] += term;
             self.rhs[i] += term.abs();
         }
@@ -232,6 +251,23 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn maximum_rhs_index_is_distinct_from_the_last_diagonal() {
+        let n = super::super::MAX_UNKNOWNS;
+        let mut m = Real::new(n);
+        for i in 1..n {
+            m.add(i, i, C::ONE);
+        }
+        m.add(n - 1, n, C::from(2.));
+        let order: Vec<_> = (0..n).map(|i| (i, i)).collect();
+        let mut plan = Plan::compile(&m.data, &order).unwrap();
+        assert_eq!(plan.apply(&m.data).unwrap()[n - 1], C::from(2.));
+        m.data.last_mut().unwrap().2 = -3.;
+        let x = plan.apply(&m.data).unwrap();
+        assert_eq!(x[n - 1], C::from(-3.));
+        assert!(x[..n - 1].iter().all(|&v| v == C::ZERO));
+    }
 
     #[test]
     fn reuse_recomputes_changed_derivatives_and_repivots_on_a_zero() {

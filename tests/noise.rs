@@ -207,17 +207,29 @@ M1 d g 0 0 n
 }
 
 #[test]
-fn noise_at_sparse_limit_matches_thermal_noise_of_thevenin_resistance() {
-    let mut deck = "large ladder\nV1 x0 0 1\n".to_owned();
-    for i in 0..8189 {
-        writeln!(deck, "R{i} x{i} x{} 1k", i + 1).unwrap();
+fn large_ladder_noise_matches_thermal_noise_of_thevenin_resistance() {
+    for count in [8190, 32766] {
+        let mid = count / 2;
+        let mut deck = "large ladder\nV1 x0 0 1\n".to_owned();
+        for i in 0..count - 1 {
+            writeln!(deck, "R{i} x{i} x{} 1k", i + 1).unwrap();
+        }
+        let last = count - 1;
+        writeln!(
+            deck,
+            "R{last} x{last} 0 1k\n.noise V(x{mid}) V1 dec 2 20 22050\n.end"
+        )
+        .unwrap();
+        assert_eq!(check(&deck).unwrap().matrix.unknowns, count + 2);
+        let n = noise(&deck, Backend::Auto);
+        assert_eq!(n.contributions.len(), count);
+        near(
+            n.output_rms_v,
+            (KT4 * mid as f64 * 1e3 / 2. * 22030.).sqrt(),
+            1e-9,
+        );
+        near(n.input_rms.unwrap(), 2. * n.output_rms_v, 1e-9);
     }
-    deck.push_str("R8189 x8189 0 1k\n.noise V(x4095) V1 dec 2 20 22050\n.end");
-    assert_eq!(check(&deck).unwrap().matrix.unknowns, 8192);
-    let n = noise(&deck, Backend::Auto);
-    assert_eq!(n.contributions.len(), 8190);
-    near(n.output_rms_v, (KT4 * 4095e3 / 2. * 22030.).sqrt(), 1e-9);
-    near(n.input_rms.unwrap(), 2. * n.output_rms_v, 1e-9);
 }
 
 #[test]

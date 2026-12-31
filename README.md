@@ -2,7 +2,7 @@
 
 [English](README.en.md) · [安装与校验](INSTALL.md) · [GitHub Releases](https://github.com/xingxingRealzyx/circuitcraft/releases) · [贡献指南](CONTRIBUTING.md)
 
-[GPL-3.0-only](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md) · [官网](https://pcbcraft.ai/) · [PCBCraft](https://github.com/xingxingRealzyx/pcbcraft-public) · [EMCraft](https://github.com/xingxingRealzyx/emcraft-public) · [ArrayCraft](https://github.com/xingxingRealzyx/arraycraft)
+[GPL-3.0-only](LICENSE) · [第三方声明](THIRD_PARTY_NOTICES.md) · [官网](https://pcbcraft.ai/) · [PCBCraft](https://github.com/xingxingRealzyx/pcbcraft) · [EMCraft](https://github.com/xingxingRealzyx/emcraft) · [ArrayCraft](https://github.com/xingxingRealzyx/arraycraft)
 
 独立的 Rust 电路求解库与命令行工具。0.6.0 支持一组明确的 SPICE 语法，可计算节点电压、支路电流、输出噪声及输入等效噪声。求解在本地完成。运行时无需 ngspice、PCBCraft 或 EMCraft。
 
@@ -24,11 +24,11 @@ target/release/circuitcraft solve examples/orion-reset.cir > target/reset.json
 
 ## 当前进展与后续计划
 
-**0.6.0 · 公开预览**。可直接使用 Rust 库和 CLI，也可从 [PCBCraft 原理图](https://github.com/xingxingRealzyx/pcbcraft-public/blob/main/docs/circuit-simulation.md)运行，尚无独立图形工作台。
+**0.6.0 · 公开预览**。可直接使用 Rust 库和 CLI，也可从 [PCBCraft 原理图](https://github.com/xingxingRealzyx/pcbcraft/blob/main/docs/circuit-simulation.md)运行。独立桌面应用随开发版源码提供。
 
 已支持工作点、直流扫描、交流扫频、瞬态分析、[层级子电路](docs/subcircuits.md)和基础有源模型。正值 RLC 可做[单参数扫描、容差角点及带种子的蒙特卡洛](docs/study.md)。
 
-**开发版仿真工具** 通过 Rust 和 CLI 使用。桌面工作台和已发布的 0.6.0 预览包尚未集成这些入口。
+**开发版仿真工具** 可通过 Rust 和 CLI 使用。macOS 上运行 `bash app/build.sh`，再执行 `open target/desktop/CircuitCraft.app` 即可打开[独立工作台](docs/desktop.md)。工作台内置 16 个示例，支持波形测量、信号频谱、工况比较及从 PCBCraft 原理图定位探针。下表还包含独立 CLI 工具，具体入口以对应文档为准。
 
 | 任务 | 命令 | 样例与使用说明 |
 | --- | --- | --- |
@@ -54,12 +54,12 @@ target/release/circuitcraft solve examples/orion-reset.cir > target/reset.json
 
 自 0.4.0 起支持[半导体电荷与开关瞬态](docs/charge.md)，包括 MOS 沟道电荷、交叠电容和漏结电容、二极管反向恢复以及双极型晶体管的电荷存储。已有网表省略新增参数时继续使用原模型。
 
-自 0.5.0 起支持[复数稀疏求解](docs/matrix.md)。默认在 256 个未知量以内沿用稠密求解，257 至 8,192 个自动使用稀疏 LU。可运行[256 级 RC 梯形网络](examples/sparse/rc-ladder.cir)验证切换。[规模与精度基准](docs/sparse-benchmark.md)含 8,192 个未知量的分压链和 90 × 90 电阻网格。
+自 0.5.0 起支持[复数稀疏求解](docs/matrix.md)。默认在 256 个未知量以内沿用稠密求解，开发版在 257 至 32,768 个未知量时自动使用稀疏 LU。可运行[256 级 RC 梯形网络](examples/sparse/rc-ladder.cir)验证切换。[规模与精度基准](docs/sparse-benchmark.md)含 8,192 个未知量的分压链和 90 × 90 电阻网格。
 
 [Orion 复位示例](examples/orion-reset.cir)可核对理想 RC 波形，芯片启动和整板电源行为仍需对应器件模型及实测验证。
 
 - **P2 开发版。** 增加[半导体模型与换向对照](docs/semiconductor-p2.md)、[模拟前端](docs/analog.md)、[频谱与信号质量](docs/spectrum.md)、[相关容差和最坏组合](docs/study.md)、[多核扫描与长瞬态](docs/power.md)、[稀疏消元优化](docs/matrix.md)及[开发板局部网络回归](docs/board-regression.md)。物理器件的实测校准仍待补充。
-- **P3 扩大求解规模。** 继续降低高连接度网络的内存开销，评估独立图形工作台。
+- **P3 开发版。** [稀疏矩阵与规模复测](docs/matrix.md)覆盖 32,768 个未知量。[混合仿真](docs/mixed.md)支持长时反馈、按探针和时间窗口记录以及逐拍周期检查。[macOS 工作台](docs/desktop.md)可独立运行，也可从新版 PCBCraft 打开只读波形并返回定位。
 - **P4 验证分发流程。** 检查独立 CLI 与 PCBCraft 随附求解器的版本兼容性、跨平台安装和升级回退。
 
 ## 更多命令行示例
@@ -162,7 +162,7 @@ target/release/circuitcraft study examples/divider-study.json > target/divider.j
 
 输出仍保留指定采样点、激励折点和终点。内部误差检验不保证全程误差上界，稀疏输出也可能漏掉两个采样点之间的峰值。核对峰值时请加密输出复算。以 [Orion 复位](examples/orion-reset.cir) 为例，把输出间隔改为 50 ms 后仍会保留 100 µs 的上升沿终点和 50 ms 的终值，后者约为 3.27765 V。
 
-输入上限为 2 MiB、含地在内 8,192 个未知量，稀疏分解另受[填充和运算预算](docs/matrix.md)限制。[长瞬态记录](docs/power.md)可在 `trace` 中显式配置 `capture`，最多计算 1,000,000 个时间网格点。单次报告累计最多保存 100,000 个采样点、1,000,000 次内部瞬态试步（含拒绝的试步），按节点数含地与元件数合计最多 2,000,000 个采样值。超过预算或无法继续细分时间时返回错误。
+输入上限为 2 MiB、开发版含地在内 32,768 个未知量，稀疏分解另受[填充和运算预算](docs/matrix.md)限制。[长瞬态记录](docs/power.md)可在 `trace` 中显式配置 `capture`，最多计算 1,000,000 个时间网格点。单次报告累计最多保存 100,000 个采样点、1,000,000 次内部瞬态试步（含拒绝的试步），按节点数含地与元件数合计最多 2,000,000 个采样值。超过预算或无法继续细分时间时返回错误。
 
 PCBCraft 的 `pcb sheet simulate` 与桌面「原理图电路仿真」可把自有库标称 RLC 与已复核的独立 SPICE 子电路转换为网表，通过 `circuitcraft solve -` 或 `trace -` 读取探针结果。工程模式优先选用已审核模型，报告标明来源、模型等级与标称回退原因。局部试算会先列出未建模端点并要求确认。可选参数研究通过 `check-study` 和 `study` 接收网表、探针和试验条件。器件的原厂模型、端口映射、许可和版本由上游器件库维护。工程需求、模型适用性与验收结论由调用方管理。
 

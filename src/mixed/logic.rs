@@ -2,7 +2,7 @@
 //! subgraph must be acyclic. Resolve names and topologically order it once.
 use super::{Adc, Gate, Op, Register, Request};
 use crate::{C, Circuit};
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 
 struct Comparator {
     positive: usize,
@@ -32,7 +32,6 @@ pub(super) struct Logic {
     registers: Vec<Dff>,
     pending: Vec<bool>,
     gates: Vec<Cell>,
-    traces: Vec<Vec<bool>>,
 }
 
 fn node(c: &Circuit, name: &str) -> Result<usize, String> {
@@ -115,7 +114,6 @@ impl Logic {
         }
         let mut logic = Self {
             bits: vec![false; names.len()],
-            traces: vec![vec![]; names.len()],
             names,
             index,
             inputs: Vec::new(),
@@ -210,7 +208,9 @@ impl Logic {
 
     pub(super) fn tick(&mut self, state: &[C]) -> Result<(), String> {
         for (i, adc) in self.inputs.iter().enumerate() {
-            self.bits[i] = adc.sample(state, self.bits[i])?;
+            self.bits[i] = adc
+                .sample(state, self.bits[i])
+                .map_err(|e| format!("{}: {e}", self.names[i]))?;
         }
         let offset = self.inputs.len();
         self.bits[offset..offset + self.pending.len()].copy_from_slice(&self.pending);
@@ -226,9 +226,6 @@ impl Logic {
                 *next = self.bits[register.data];
             }
         }
-        for (trace, bit) in self.traces.iter_mut().zip(&self.bits) {
-            trace.push(*bit);
-        }
         Ok(())
     }
 
@@ -236,7 +233,7 @@ impl Logic {
         self.bits[id]
     }
 
-    pub(super) fn traces(self) -> BTreeMap<String, Vec<bool>> {
-        self.names.into_iter().zip(self.traces).collect()
+    pub(super) fn names(&self) -> &[String] {
+        &self.names
     }
 }

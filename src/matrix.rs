@@ -12,7 +12,7 @@ use sparse::Sparse;
 
 pub(crate) use sparse::Cache;
 pub const DENSE_LIMIT: usize = 256;
-pub const MAX_UNKNOWNS: usize = 8192;
+pub const MAX_UNKNOWNS: usize = 32_768;
 
 /// Auto preserves the dense solver on small decks. Explicit requests never
 /// switch algorithms after a failed factorization.

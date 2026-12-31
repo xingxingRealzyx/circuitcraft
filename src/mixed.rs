@@ -1,11 +1,16 @@
 //! Clocked two-state digital control coupled to the transient SPICE solver.
 //! One clock period is simulated at a time. Device state and the integrator's
 //! trial budget are carried through every boundary, including DAC edges.
+mod capture;
 mod logic;
+mod repeat;
 mod schedule;
+pub use repeat::{Comparison, Deviation, Repeat};
 
 use crate::circuit::Source;
 use crate::{Analysis, Backend, C, Circuit, Kind, MatrixInfo, Mode, Solver, StepControl, Traces};
+pub use capture::{Activity, Statistics, Window};
+use capture::{Capture, Recorder};
 use logic::Logic;
 use schedule::Schedule;
 use serde::{Deserialize, Serialize};
@@ -29,6 +34,7 @@ struct Request {
     gates: Vec<Gate>,
     #[serde(default)]
     outputs: Vec<Dac>,
+    capture: Option<Capture>,
 }
 
 #[derive(Deserialize)]
@@ -94,6 +100,8 @@ pub struct Check {
     pub ticks: usize,
     pub signals: usize,
     pub drivers: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture: Option<Window>,
 }
 
 #[derive(Debug, Serialize)]
@@ -111,6 +119,8 @@ pub struct MixedReport {
     /// new command is valid but its finite analog transition has not started.
     pub tick_indices: Vec<usize>,
     pub digital: BTreeMap<String, Vec<bool>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture: Option<Statistics>,
 }
 
 struct Driver {
@@ -170,6 +180,10 @@ impl Driver {
             self.low
         };
         s.pwl.clear();
+        // Match the first point of each local PWL, including repeated
+        // reversals. This also preserves the exact slope of any capacitor
+        // in parallel with the driving voltage source.
+        s.dc = self.previous;
         if next != self.previous {
             s.pwl.extend([(now, self.previous), (end, next)]);
         } else {
@@ -186,6 +200,8 @@ struct Plan {
     drivers: Vec<Driver>,
     schedule: Schedule,
     check: Check,
+    recorder: Recorder,
+    algebraic: bool,
 }
 
 fn prepare(input: &str, backend: Backend) -> Result<Plan, String> {
@@ -226,19 +242,38 @@ fn prepare(input: &str, backend: Backend) -> Result<Plan, String> {
     };
     let solver = Solver::new(&c, backend)?;
     solver.check_returns(false)?;
-    let schedule = Schedule::new(&c, *step, *stop, r.period_s, transition)?;
-    let samples = schedule.times.len();
-    let ticks = schedule.ticks.len();
-    if samples * (c.nodes.len() + c.elements.len()) + ticks * signals > 2_000_000 {
-        return Err("mixed report exceeds sample budget".into());
-    }
+    let schedule = Schedule::new(
+        &c,
+        *step,
+        *stop,
+        r.period_s,
+        transition,
+        r.capture.is_some(),
+    )?;
+    // Only an explicitly selected run on a memoryless *linear* network can
+    // use exact nodal solutions on the merged grid. Every stateful device
+    // and nonlinear control still goes through adaptive step doubling.
+    let algebraic = r.capture.is_some()
+        && c.elements.iter().all(|e| {
+            matches!(
+                e.kind,
+                Kind::I(_)
+                    | Kind::V(_)
+                    | Kind::R(_)
+                    | Kind::G { .. }
+                    | Kind::E { .. }
+                    | Kind::CurrentControlled { .. }
+            )
+        });
+    let (recorder, capture) = Recorder::new(&c, &logic, &schedule, r.capture, algebraic)?;
     let check = Check {
         format: "circuitcraft.mixed-check/1",
         version: env!("CARGO_PKG_VERSION"),
         input_sha256: format!("{:x}", Sha256::digest(input.as_bytes())),
         matrix: solver.matrix,
-        samples,
-        ticks,
+        samples: recorder.samples,
+        ticks: recorder.ticks,
+        capture,
         signals,
         drivers: drivers.len(),
     };
@@ -247,6 +282,8 @@ fn prepare(input: &str, backend: Backend) -> Result<Plan, String> {
         logic,
         drivers,
         schedule,
+        recorder,
+        algebraic,
         check,
     })
 }
@@ -271,55 +308,102 @@ pub fn solve_with_backend(input: &str, backend: Backend) -> Result<MixedReport, 
         mut logic,
         mut drivers,
         schedule,
+        mut recorder,
+        algebraic,
         check,
     } = prepare(input, backend)?;
-    let mut analog = Traces::default();
     let solver = Solver::new(&c, backend)?;
     let mut state = solver
         .solve(Mode::Bias, &solver.initial())
         .map_err(|e| format!("mixed operating point: {e}"))?;
-    analog.push(
-        &c,
+    recorder.allocate();
+    let mut grid = schedule.grid();
+    let mut point = grid.next().ok_or("missing initial mixed sample")?;
+    let mut index = 0;
+    logic
+        .tick(&state)
+        .map_err(|e| format!("mixed tick 0, t=0 s: {e}"))?;
+    recorder.observe(
+        index,
+        point,
+        &logic,
         &state,
-        solver.currents(Mode::Bias, &state)?,
-        crate::real,
-    );
+        &solver.currents(Mode::Bias, &state)?,
+        schedule.stop(),
+    )?;
+    drop(solver);
     let mut control = StepControl::new();
-    let times = schedule.times;
-    for (tick, &i) in schedule.ticks.iter().enumerate() {
-        logic.tick(&state)?;
-        let last = schedule
-            .ticks
-            .get(tick + 1)
-            .copied()
-            .unwrap_or(times.len() - 1);
-        if i == last {
-            break;
+    // Reuse the topology, labels and exact-coefficient LU cache over runs of
+    // unchanged DC commands. Rebuild on a DAC edge and when clearing its PWL.
+    while point.time < schedule.stop() {
+        let mut tick = point.tick.ok_or("missing mixed clock boundary")?;
+        let mut ramping = false;
+        if !drivers.is_empty() {
+            let end = schedule.edge_after(grid.clone(), tick);
+            for driver in &mut drivers {
+                let before = driver.previous;
+                driver.drive(&mut c, &logic, point.time, end)?;
+                ramping |= driver.previous != before;
+            }
         }
-        for driver in &mut drivers {
-            driver.drive(&mut c, &logic, times[i], schedule.ends[tick])?;
-        }
-        // Only independent source values have changed. Branch, charge and
-        // internal device states retain their indices across solver views.
         let solver = Solver::new(&c, backend)?;
-        for pair in times[i..=last].windows(2) {
-            let (next, currents) = solver
-                .advance(pair[0], pair[1], &state, &mut control)
-                .map_err(|e| format!("mixed tick {tick}, t={} s: {e}", pair[1]))?;
-            analog.push(&c, &next, currents, crate::real);
-            state = next;
+        for next in grid.by_ref() {
+            index += 1;
+            let (new_state, currents) = if algebraic {
+                // No history terms are stamped. Time mode evaluates sources
+                // at their exact endpoint (including PWL, SIN and PULSE).
+                let mode = Mode::Time(
+                    next.time,
+                    crate::solver::History::Euler {
+                        step: next.time - point.time,
+                        previous: &state,
+                    },
+                );
+                solver.solve(mode, &state).and_then(|x| {
+                    let currents = solver.currents(mode, &x)?;
+                    Ok((x, currents))
+                })
+            } else {
+                solver.advance(point.time, next.time, &state, &mut control)
+            }
+            .map_err(|e| {
+                format!(
+                    "mixed tick {tick}, grid row {index}, t={} s: {e}",
+                    next.time
+                )
+            })?;
+            state = new_state;
+            point = next;
+            if let Some(number) = point.tick {
+                tick = number;
+                logic
+                    .tick(&state)
+                    .map_err(|e| format!("mixed tick {tick}, t={} s: {e}", point.time))?;
+            }
+            recorder.observe(index, point, &logic, &state, &currents, schedule.stop())?;
+            if point.tick.is_some()
+                && (ramping
+                    || drivers.iter().any(|driver| {
+                        logic.value(driver.signal) != (driver.previous == driver.high)
+                    }))
+            {
+                break;
+            }
         }
     }
-    Ok(MixedReport {
+    let mut report = MixedReport {
         format: "circuitcraft.mixed/1",
         version: check.version,
         input_sha256: check.input_sha256,
         matrix: check.matrix,
         temperature_c: c.temperature_c,
         title: c.title,
-        time_s: times,
-        analog,
-        tick_indices: schedule.ticks,
-        digital: logic.traces(),
-    })
+        time_s: vec![],
+        analog: Traces::default(),
+        tick_indices: vec![],
+        digital: BTreeMap::new(),
+        capture: None,
+    };
+    recorder.finish(&mut report, check.capture)?;
+    Ok(report)
 }

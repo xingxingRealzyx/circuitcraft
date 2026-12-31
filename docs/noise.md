@@ -96,4 +96,4 @@ D、Q、M 的 KF 默认 0，AF 默认 1。MOS 的 KF 大于零时必须给出 TO
 - `mos_weak_inversion_noise_approximation` 表示 [连续反型 MOS](semiconductor-p2.md) 两端均处弱反型，沟道热噪声仍沿用强反型饱和区近似。
 - `mos_triode_approximation` 表示存在工作在线性区的 MOS，所用饱和区热噪声近似可能低估噪声。
 
-[独立解析测试](../tests/noise.rs)覆盖音频放大器、差分抵消、偏置、动态电荷、频率端点与 8,192 个未知量的电阻链。[ngspice 47 对照](noise-reference.md)列出逐频点及积分误差，并解释变增益电路的输入积分差异。
+[独立解析测试](../tests/noise.rs)覆盖音频放大器、差分抵消、偏置、动态电荷、频率端点与 8,192 和 32,768 个未知量的电阻链。[ngspice 47 对照](noise-reference.md)列出逐频点及积分误差，并解释变增益电路的输入积分差异。

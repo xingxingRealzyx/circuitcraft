@@ -145,7 +145,7 @@ def preflight(case, request, binary):
     raw = json.dumps(request, separators=(",", ":"), allow_nan=False).encode()
     checked = native.invoke(binary, "check-trace", raw, 45)
     count = checked["matrix"]["unknowns"]
-    require(type(count) is int and 0 < count <= 8192, "invalid matrix size")
+    require(type(count) is int and 0 < count <= 32768, "invalid matrix size")
     native.verify_check(checked, raw, case.count, count)
     return raw, checked
 

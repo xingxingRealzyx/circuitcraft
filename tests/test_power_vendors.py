@@ -67,6 +67,17 @@ def signal(case):
 
 
 class Fixtures(unittest.TestCase):
+    def test_preflight_sparse_size_boundary(self):
+        case = next(iter(CASES.values()))
+        with patch.object(batch.native, "invoke") as invoke, patch.object(batch.native, "verify_check") as verify:
+            invoke.return_value = {"matrix": {"unknowns": 32768}}
+            batch.preflight(case, {}, "solver")
+            verify.assert_called_once_with(invoke.return_value, b"{}", case.count, 32768)
+            for n in [32769, 0, True]:
+                invoke.return_value = {"matrix": {"unknowns": n}}
+                with self.assertRaisesRegex(ValueError, "invalid matrix size"):
+                    batch.preflight(case, {}, "solver")
+
     def test_external_and_staged_model_must_have_identical_bytes(self):
         raw = b".subckt DEMO_TRANS A B\r\n+ C D\r\n.ends\r\n"
         case = replace(CASES["ldo"], chip="DEMO", ports="A B C D", order="1234", model_sha256=sha256(raw).hexdigest())

@@ -146,7 +146,7 @@ fn automatic_selection_respects_both_limits_and_keeps_report_budget() {
             .contains("256")
     );
     // The common rail has 8,189 connections. Verify the last load and
-    // the sum at the supply at the advertised upper bound, not just parsing.
+    // the sum at the supply at the previous upper bound, not just parsing.
     let top = solve(&dividers(8192, ".op")).unwrap();
     assert_eq!(top.matrix.unknowns, 8192);
     assert_eq!(top.matrix.backend, Backend::Sparse);
@@ -155,12 +155,13 @@ fn automatic_selection_respects_both_limits_and_keeps_report_budget() {
     };
     near(data.voltages_v["out8188"][0], 2., 1e-12);
     near(data.currents_a["V1"][0], -8.189, 1e-11);
-    let over = dividers(8193, ".op");
-    assert!(check(&over).unwrap_err().contains("8192"));
+    assert_eq!(check(&dividers(8193, ".op")).unwrap().matrix.unknowns, 8193);
+    let over = dividers(32769, ".op");
+    assert!(check(&over).unwrap_err().contains("32768"));
     assert!(
         solve_with_backend(&over, Backend::Sparse)
             .unwrap_err()
-            .contains("8192")
+            .contains("32768")
     );
     let samples = dividers(257, ".ac lin 3000 1 1meg");
     assert!(check(&samples).unwrap_err().contains("budget"));
@@ -291,4 +292,41 @@ fn expanded_ladder_matches_a_reverse_chain_calculation() {
         let [re, im] = ac.currents_a["VIN"][k];
         assert!((C::new(re, im) + i / v).norm() < 1e-12);
     }
+}
+
+#[test]
+fn full_length_chain_solves_dc_and_complex_response_and_checks_report_budget() {
+    // AC at the top address exercises both components of the factor storage.
+    // A chain of 1 kΩ resistors, shunted at its far end by an inductor
+    // to ground. Use an independent scalar impedance divider.
+    let count = circuitcraft::MAX_UNKNOWNS - 4;
+    let mut net = "RL ladder\nV1 x0 0 AC 1\n".to_string();
+    for i in 1..=count {
+        writeln!(net, "R{i} x{} x{i} 1k", i - 1).unwrap();
+    }
+    writeln!(net, "L1 x{count} 0 10k").unwrap();
+    let circuit = format!("{net}.op\n.ac lin 2 500 1000\n.end");
+    let report = solve(&circuit).unwrap();
+    assert_eq!(report.matrix.unknowns, 32768);
+    let [Op { data: bias }, Ac { data, frequency_hz }] = &report.analyses[..] else {
+        panic!()
+    };
+    assert_eq!(bias.voltages_v[&format!("x{count}")], [0.]);
+    for (k, &hz) in frequency_hz.iter().enumerate() {
+        let z = C::new(0., TAU * hz * 1e4);
+        let amps = C::ONE / (z + 1000. * count as f64);
+        for i in [0, count / 2, count] {
+            let [re, im] = data.voltages_v[&format!("x{i}")][k];
+            let expected = amps * (z + 1000. * (count - i) as f64);
+            near((C::new(re, im) - expected).norm(), 0., 1e-8);
+        }
+        let [re, im] = data.currents_a["L1"][k];
+        near((C::new(re, im) - amps).norm(), 0., 1e-14);
+    }
+    let over = format!("{net}.ac lin 31 500 1000\n.end");
+    assert!(
+        check(&over)
+            .unwrap_err()
+            .contains("report exceeds sample budget")
+    );
 }

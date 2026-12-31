@@ -1,0 +1,138 @@
+<!doctype html>
+<html lang="zh-Hans">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; connect-src 'none'; form-action 'none'; base-uri 'none'"
+    />
+    <title>CircuitCraft</title>
+    <link rel="stylesheet" href="workbench.css" />
+    <script defer src="data.js"></script>
+    <script defer src="plot.js"></script>
+    <script defer src="workbench.js"></script>
+  </head>
+  <body>
+    <header>
+      <svg width="32" height="32" viewBox="0 0 32 32">
+        <rect width="32" height="32" fill="#345ede" rx="8" />
+        <path
+          d="M5 17H9L13 8L18 24L22 15H27"
+          stroke="white"
+          stroke-linecap="round"
+          stroke-linejoin="round"
+          fill="none"
+          stroke-width="2.2"
+        />
+      </svg>
+      <strong>CircuitCraft</strong><span id="file"></span>
+      <button id="open" data-z="打开" data-e="Open"></button>
+      <button id="save" data-z="另存为" data-e="Save as"></button>
+      <select id="export" aria-label="Export">
+        <option value="" data-z="导出" data-e="Export"></option>
+        <option value="csv" data-z="当前视图 CSV" data-e="View CSV"></option>
+        <option value="json" data-z="完整结果 JSON" data-e="Report JSON"></option>
+      </select>
+      <select id="theme" aria-label="Theme">
+        <option value="system" data-z="跟随系统" data-e="System"></option>
+        <option value="light" data-z="浅色" data-e="Light"></option>
+        <option value="dark" data-z="深色" data-e="Dark"></option>
+      </select>
+      <button id="lang" aria-label="中文 / English"></button>
+      <button id="run" class="primary"></button>
+    </header>
+    <main>
+      <aside id="input">
+        <div class="line">
+          <b data-z="输入" data-e="Input"></b
+          ><select id="examples" aria-label="Examples"></select>
+        </div>
+        <div class="line">
+          <select id="mode" aria-label="Analysis">
+            <option>solve</option>
+            <option>trace</option>
+            <option>study</option>
+            <option>mixed</option>
+            <option>spectrum</option>
+            <option>periodic</option>
+            <option>stability</option>
+          </select>
+          <select id="matrix" aria-label="Matrix">
+            <option value="auto">Auto</option>
+            <option value="dense">Dense</option>
+            <option value="sparse">Sparse</option>
+          </select>
+        </div>
+        <label for="code" data-z="网表 / 请求" data-e="Netlist / Request"></label>
+        <div class="editor">
+          <div id="gutter" aria-hidden="true"></div>
+          <textarea
+            id="code"
+            spellcheck="false"
+            autocomplete="off"
+            autocapitalize="off"
+            autocorrect="off"
+            wrap="off"
+          ></textarea>
+        </div>
+      </aside>
+      <section id="center">
+        <nav>
+          <div id="tabs"></div>
+          <button id="pin"></button>
+        </nav>
+        <article id="view" hidden>
+          <div class="line">
+            <h1 id="plotTitle"></h1>
+            <button id="level"></button><button id="dc"></button><button id="phase"></button
+            ><button id="a">A</button><button id="b">B</button>
+            <button id="minus" aria-label="Zoom out">−</button
+            ><button id="plus" aria-label="Zoom in">+</button
+            ><button id="fit" data-z="全图" data-e="Fit"></button>
+          </div>
+          <div id="plot"><canvas id="graph" tabindex="0" aria-label="A / B"></canvas></div>
+          <div class="readings">
+            <table>
+              <thead>
+                <tr>
+                  <th data-z="信号" data-e="Signal"></th>
+                  <th>A</th>
+                  <th>B</th>
+                  <th>Δ B − A</th>
+                </tr>
+              </thead>
+              <tbody id="values"></tbody>
+            </table>
+          </div>
+        </article>
+        <div id="empty">
+          <b id="emptyTitle"></b>
+          <pre id="message"></pre>
+        </div>
+      </section>
+      <aside id="inspect">
+        <div class="line"><b data-z="测量" data-e="Inspect"></b><button id="clear"></button></div>
+        <div id="measures" hidden>
+          <div id="filters">
+            <input id="search" type="search" autocomplete="off" />
+            <div class="line">
+              <span id="matches"></span><button id="previous">‹</button><button id="next">›</button>
+            </div>
+          </div>
+          <div id="signalList"></div>
+          <div id="cursor">
+            <b data-z="游标" data-e="Cursors"></b>
+            <label>A<input id="xA" type="number" step="any" /><span></span></label>
+            <label>B<input id="xB" type="number" step="any" /><span></span></label>
+            <div id="delta"></div>
+          </div>
+          <b data-z="分析结果" data-e="Summary"></b>
+          <div id="summary"></div>
+        </div>
+        <button id="fft"></button>
+      </aside>
+    </main>
+    <footer><span id="status" role="status"></span><span id="info"></span></footer>
+  </body>
+</html>
