@@ -6,6 +6,8 @@ CircuitCraft is a Rust library and command-line circuit solver. It reads a docum
 
 The development CLI supports [RV32 and 74HC functional simulation](docs/digital.md). The [TTL32 example](examples/ttl32/) runs a bare-metal program on an autonomous 74HC pin netlist. The [64 MiB SRAM and parallel NOR configuration](examples/ttl32/README.md#linux-扩展板) runs the no-MMU Linux kernel on the pin netlist. The 500 kHz dual-read board reaches a Buildroot shell with a 20 Hz kernel and the original root filesystem. The pinned 100 Hz image still stalls in the periodic timer handler. The optional [peripheral board](examples/ttl32/PERIPHERALS.md) adds 32 GPIO lines, SPI storage, I²C, PS/2 keyboard input and a VGA daughterboard. The Rust functional simulator runs separately.
 
+The development CLI includes [numerical verification](docs/verification.md). Run `circuitcraft verify examples/orion-reset.cir` to inspect current balance, element equations, dense and sparse agreement, transient refinement and charge conservation. Exit code 2 preserves a failing JSON report. Read `status` even on exit 0 because coverage may be partial.
+
 ## macOS workbench from source
 
 On a Mac with the command line developer tools and Rust installed, run `bash app/build.sh` followed by `open target/desktop/CircuitCraft.app`. This [local development build](docs/desktop.md) bundles the solver and 16 examples. Inspect waveforms with two cursors, measure spectra, compare runs and view [long mixed-signal captures](docs/mixed.md). A matching PCBCraft build can open a read-only probe snapshot and receive a selected probe back. The desktop app is separate from the 0.6.0 preview archive.

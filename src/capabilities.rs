@@ -8,6 +8,7 @@ pub fn capabilities() -> Value {
         "product":"circuitcraft",
         "version":env!("CARGO_PKG_VERSION"),
         "commands":{
+            "verify":"circuitcraft.verification/1",
             "solve":"circuitcraft.result/1", "check":"circuitcraft.check/1",
             "trace":"circuitcraft.trace/1", "check-trace":"circuitcraft.trace-check/1",
             "study":"circuitcraft.study/1", "check-study":"circuitcraft.study-check/1",

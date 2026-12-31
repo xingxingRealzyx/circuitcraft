@@ -5,6 +5,7 @@ import math
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -56,7 +57,6 @@ class PinTests(unittest.TestCase):
                 project.audit(data, inv, "R")
 
     def test_antenna_refresh_never_replaces_frozen_thresholds(self):
-        from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as d:
             args = SimpleNamespace(out=Path(d).resolve(), resimulate_antenna=True)
             original = dict(antenna=dict(solver_sha256="old", input="design"))
@@ -68,7 +68,8 @@ class PinTests(unittest.TestCase):
                          evidence_sha256="new-id", ready_for_layout=True)
             hold = dict(inputs=dict(antenna_evidence_sha256="new-id"), status="HOLD")
             with patch.object(project, "invoke", side_effect=[stale, fresh, hold]), \
-                    patch.object(project, "compare", return_value=dict(after={}, metric_changes=[])):
+                    patch.object(project, "compare", return_value=dict(after={}, metric_changes=[],
+                                                                      case_changes=[], additional_evidence=[])):
                 r = project.replay(args, None, None, params, original, dict(emcraft="new"))
             updated, _ = project.read(args.out, "verify.json")
             self.assertEqual(r["status"], "HOLD")
@@ -77,7 +78,6 @@ class PinTests(unittest.TestCase):
                                            expected_antenna_sha256="new-id"))
 
     def test_incomplete_antenna_not_promoted(self):
-        from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as d:
             args = SimpleNamespace(out=Path(d).resolve(), resimulate_antenna=True)
             original = dict(antenna=dict(solver_sha256="old", input="design"))
@@ -85,14 +85,15 @@ class PinTests(unittest.TestCase):
             stale = dict(status="HOLD", passed=False, antenna=dict(status="STALE_EVIDENCE"))
             partial = dict(solver_sha256="new", input="design", status="INCOMPLETE", ready_for_layout=False)
             with patch.object(project, "invoke", side_effect=[stale, partial]), \
-                    patch.object(project, "compare", return_value=dict(after={}, metric_changes=[])):
+                    patch.object(project, "compare", return_value=dict(after={}, metric_changes=[],
+                                                                      case_changes=[], additional_evidence=[])):
                 r = project.replay(args, None, None, params, original, dict(emcraft="new"))
             self.assertIsNone(r["refreshed"])
             self.assertEqual(r["status"], "HOLD")
             self.assertFalse((args.out/"verify.json").exists())
 
     def test_missing_or_nonfinite_metrics(self):
-        metric = dict(key="drop", value=1.2)
+        metric = dict(key="drop", value=1.2, unit="mV", limit=3., target=3., status="satisfied")
         case = dict(mode="pi", name="source", metrics=[metric])
         report = dict(baseline=dict(simulation=dict(cases=[case])))
         self.assertEqual(len(project.metrics(report)), 1)
@@ -100,9 +101,110 @@ class PinTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             project.metrics(report)
         case["metrics"].pop()
-        metric["value"] = math.inf
-        with self.assertRaises(ValueError):
-            project.metrics(report)
+        for field in ("limit", "target", "value"):
+            for value in (True, None, math.inf, math.nan):
+                case["metrics"] = [dict(metric, **{field: value})]
+                with self.assertRaises(ValueError):
+                    project.metrics(report)
+
+
+class RegressionTests(unittest.TestCase):
+    def setUp(self):
+        metric = dict(key="skew", unit="ps", value=1., limit=2., target=2., status="satisfied")
+        corners = [dict(source_ohm=ohm, load_pf=3., metrics=[metric], reference_status="stable", passed=True)
+                   for ohm in (40., 50.)]
+        cases = [dict(mode="si", name=name, model="line", backend="cpu", status="satisfied",
+                      decision="satisfied", metrics=[metric], reference_analysis=dict(status=status),
+                      verdict=dict(level="WARNING", action="review"), envelope=dict(corners=corners))
+                 for name, status in (("first", "stable"), ("second", "uncertain"))]
+        inputs = {k: "pinned" for k in ("board_sha256", "sheet_sha256", "effective_policy", "plan",
+                                       "library", "requirement_evidence_sha256")}
+        base = dict(simulation=dict(cases=cases, screening_only=True), valid=True, diagnostics=[],
+                    fully_connected=True, unconnected_count=0, copper_pour=dict(reference_passed=True),
+                    metrics=dict(unreferenced_nm=0), decoupling=[])
+        self.report = dict(format="pcbcraft.project-verification/1", passed=True, status="PASS", blockers=[],
+                           stages=dict(si="PASS", thermal="ADVISORY"), plan_sha256="plan", inputs=inputs,
+                           baseline=base, erc=dict(valid=True), airwires=[], mismatched_pins=[],
+                           missing_or_disconnected_nets=[], unmodeled_heat_sources=[], antenna=dict(status="PASS"),
+                           obligations=dict(missing_coverage=[]), release_scope="PROTOTYPE_ONLY",
+                           physical_validation="UNMEASURED")
+        self.current = copy.deepcopy(self.report)
+        self.rows = self.current["baseline"]["simulation"]["cases"]
+
+    def test_per_case_comparison_despite_equal_totals(self):
+        a, b = self.rows
+        a["reference_analysis"], b["reference_analysis"] = b["reference_analysis"], a["reference_analysis"]
+        self.rows.reverse()
+        delta = project.compare(self.report, self.current)
+        self.assertEqual(delta["changed_summary"], [])
+        self.assertEqual(delta["metric_changes"], [])
+        self.assertEqual([c["key"] for c in delta["case_changes"]], [("si", "first"), ("si", "second")])
+        self.assertTrue(all(c["fields"] == ["reference_analysis"] for c in delta["case_changes"]))
+
+    def test_decision_and_advisory_drifts(self):
+        for field, wrong in (("decision", "failed"), ("status", "unknown"), ("advisory", True),
+                             ("verdict", dict(level="ERROR")), ("model", "changed")):
+            changed = copy.deepcopy(self.current)
+            changed["baseline"]["simulation"]["cases"][0][field] = wrong
+            delta = project.compare(self.report, changed)
+            self.assertEqual(delta["case_changes"][0]["fields"], [field])
+            self.assertEqual(delta["metric_changes"], [])
+
+    def test_corner_measurement_and_order(self):
+        rows = copy.deepcopy(self.rows[0]["envelope"]["corners"])
+        self.rows[0]["envelope"] = dict(corners=rows)
+        rows.reverse()
+        delta = project.compare(self.report, self.current)
+        self.assertEqual((delta["after"]["si_corners"], delta["after"]["si_corner_metrics"]), (4, 4))
+        self.assertEqual(delta["case_changes"], [])
+        rows[0]["metrics"] = [dict(rows[0]["metrics"][0], value=1.5)]
+        delta = project.compare(self.report, self.current)
+        self.assertEqual(delta["case_changes"][0]["fields"], ["envelope"])
+        self.assertEqual(delta["metric_changes"], [])
+        rows.append(rows[0])
+        with self.assertRaisesRegex(ValueError, "duplicate SI corner"):
+            project.compare(self.report, self.current)
+
+    def test_new_empty_case_and_colliding_identities(self):
+        self.rows.append(dict(self.rows[0], name="third", metrics=[]))
+        delta = project.compare(self.report, self.current)
+        self.assertEqual(delta["metric_changes"], [])
+        self.assertEqual(delta["case_changes"][0]["key"], ("si", "third"))
+        self.rows[-1]["name"] = "second"
+        with self.assertRaisesRegex(ValueError, "duplicate board case"):
+            project.compare(self.report, self.current)
+
+    def test_new_emc_coordinates_are_separate_but_known_peaks_are_compared(self):
+        emc = dict(mode="emc", name="peak", status="satisfied", decision="satisfied",
+                   model="field", backend="cpu", metrics=[])
+        self.report["baseline"]["simulation"]["cases"].append(emc)
+        self.rows.append(dict(emc, peak_xyz_mm=[0., 1., 2.]))
+        delta = project.compare(self.report, self.current)
+        self.assertEqual(delta["case_changes"], [])
+        self.assertEqual(delta["additional_evidence"][0]["field"], "peak_xyz_mm")
+        emc["peak_xyz_mm"] = [1., 1., 2.]
+        self.assertEqual(project.compare(self.report, self.current)["case_changes"][0]["fields"], ["peak_xyz_mm"])
+
+    def test_project_verdict_and_cli_must_agree(self):
+        self.assertTrue(project.verification_passed(self.report))
+        hold = dict(self.report, passed=False, status="HOLD", blockers=["si"], stages=dict(si="HOLD"))
+        self.assertFalse(project.verification_passed(hold))
+        for wrong in (dict(hold, status="PASS"), dict(hold, blockers=[]), dict(hold, passed=True),
+                      dict(self.report, passed=1), dict(self.report, stages=dict(si="HOLD"))):
+            with self.assertRaises(ValueError):
+                project.verification_passed(wrong)
+        with tempfile.TemporaryDirectory() as tmp:
+            args = SimpleNamespace(pcb="unused", out=Path(tmp).resolve())
+            project.save(args.out/"check.json", hold)
+            with patch.object(project.subprocess, "run", return_value=SimpleNamespace(returncode=0)), \
+                    self.assertRaisesRegex(ValueError, "contradictory CLI"):
+                project.invoke(args, tmp, {}, "check", "project", "verify")
+
+    def test_regression_requires_pass_and_no_drift(self):
+        review = dict(status="PASS", changed_metrics=0, changed_cases=0)
+        self.assertTrue(project.regression_passed(review))
+        for drift in (dict(status="HOLD"), dict(changed_cases=1), dict(changed_metrics=1)):
+            self.assertFalse(project.regression_passed(dict(review, **drift)))
 
 
 class FixtureTests(unittest.TestCase):

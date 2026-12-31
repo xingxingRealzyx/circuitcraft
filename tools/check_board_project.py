@@ -102,21 +102,124 @@ def audit(data, inventory, commit):
     return dict(counts=data["counts"], land_review=dict(Counter(i["land_review"]["status"] for i in items.values())))
 
 
+def verification_passed(report):
+    """A warning can pass the frozen prototype policy. A blocker cannot."""
+    require(report.get("format") == "pcbcraft.project-verification/1", "unexpected project report")
+    stages, blockers = report.get("stages"), report.get("blockers")
+    require(isinstance(stages, dict) and stages and all(v in ("PASS", "HOLD", "ADVISORY")
+            for v in stages.values()) and isinstance(blockers, list)
+            and all(isinstance(k, str) for k in blockers) and len(set(blockers)) == len(blockers)
+            and set(blockers) == {k for k, v in stages.items() if v == "HOLD"},
+            "inconsistent verification stages and blockers")
+    passed = not blockers
+    require(report.get("passed") is passed and report.get("status") == ("PASS" if passed else "HOLD"),
+            "contradictory project status")
+    return passed
+
+
+def label(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def finite(value):
+    return type(value) in (int, float) and math.isfinite(value)
+
+
+def measurements(case):
+    """Metrics are identified by key, independent of report ordering."""
+    require(isinstance(case.get("metrics"), list), "missing board metrics")
+    output = {}
+    for metric in case["metrics"]:
+        name = metric.get("key")
+        require(label(name) and name not in output, "invalid or duplicate board metric")
+        require(label(metric.get("unit")) and label(metric.get("status"))
+                and all(finite(metric.get(k)) for k in ("value", "limit", "target")),
+                "invalid board measurement")
+        output[name] = metric
+    return output
+
+
 def metrics(report):
-    output = []
-    for case in report["baseline"]["simulation"]["cases"]:
-        for metric in case["metrics"]:
-            require(math.isfinite(metric["value"]), "non-finite board simulation")
-            output.append(((case["mode"], case["name"], metric["key"]), metric))
-    return unique(output)
+    return unique([((case["mode"], case["name"], key), measurement)
+                   for case in report["baseline"]["simulation"]["cases"]
+                   for key, measurement in measurements(case).items()])
+
+
+def si_envelope(envelope):
+    """Keep the source/load association when checking corner measurements."""
+    corners = {}
+    for corner in envelope["corners"]:
+        key = (corner.get("source_ohm"), corner.get("load_pf"))
+        require(all(map(finite, key)) and key not in corners and type(corner.get("passed")) is bool
+                and label(corner.get("reference_status")), "invalid or duplicate SI corner")
+        corners[key] = dict(corner, metrics=measurements(corner))
+    return dict(envelope, corners=[corners[k] for k in sorted(corners)])
+
+
+def case_records(report):
+    """Compare case decisions by identity, even if counts and scalar readings agree."""
+    rows = report["baseline"]["simulation"]["cases"]
+    require(isinstance(rows, list), "missing simulation cases")
+    output = {}
+    for case in rows:
+        key = (case.get("mode"), case.get("name"))
+        require(all(map(label, key)) and key not in output, "invalid or duplicate board case")
+        require(all(label(case.get(k)) for k in ("status", "decision", "model", "backend"))
+                and type(case.get("advisory", False)) is bool, "invalid board case result")
+        fields = ("status", "decision", "model", "backend", "action", "coverage_complete", "unmodeled",
+                  "current_hotspot", "peak_current_density_a_mm2", "pitch_mm", "paths", "branch_load_pf",
+                  "peak_xyz_mm")
+        record = {k: case[k] for k in fields if k in case}
+        record["advisory"] = case.get("advisory", False)
+        if "unmodeled" in record:
+            record["unmodeled"] = sorted(record["unmodeled"])
+        if key[0] == "si":
+            require(isinstance(case.get("reference_analysis"), dict)
+                    and label(case["reference_analysis"].get("status"))
+                    and isinstance(case.get("verdict"), dict) and label(case["verdict"].get("level")),
+                    "missing SI reference or verdict")
+            for field in ("verdict", "reference_analysis", "driver"):
+                # Explanatory wording is independent of the solver inputs and decisions.
+                if field in case:
+                    record[field] = {k: v for k, v in case[field].items() if k not in ("assumptions", "reasons")}
+            if "envelope" in case:
+                record["envelope"] = si_envelope(case["envelope"])
+        output[key] = record
+    return output
+
+
+def case_differences(old, new):
+    changes, added = [], []
+    for key in sorted(old.keys() | new.keys()):
+        before, after = old.get(key), new.get(key)
+        if before is None or after is None:
+            changes.append(dict(key=key, before=before, after=after))
+            continue
+        fields = []
+        for field in sorted(before.keys() | after.keys()):
+            # The frozen Rev A report predates the EMC peak coordinates.
+            # Record their addition separately. Moving or losing a known peak is a change.
+            if field == "peak_xyz_mm" and key[0] == "emc" and field not in before:
+                xyz = after[field]
+                require(isinstance(xyz, list) and len(xyz) == 3 and all(map(finite, xyz)),
+                        "invalid EMC peak location")
+                added.append(dict(key=key, field=field, value=xyz))
+            elif field not in before or field not in after or before[field] != after[field]:
+                fields.append(field)
+        if fields:
+            changes.append(dict(key=key, fields=fields,
+                                before={k: before[k] for k in fields if k in before},
+                                after={k: after[k] for k in fields if k in after}))
+    return changes, added
 
 
 def snapshot(r):
-    require(r["format"] == "pcbcraft.project-verification/1", "unexpected project report")
+    verification_passed(r)
     base, antenna = r["baseline"], r["antenna"]
     cases = base["simulation"]["cases"]
     pour = base["copper_pour"]
     refs = [c["reference_analysis"]["status"] for c in cases if c["mode"] == "si"]
+    corners = [row for c in cases if c["mode"] == "si" for row in c.get("envelope", {}).get("corners", [])]
     return dict(status=r["status"], stages=r["stages"], blockers=r["blockers"], erc=r["erc"]["valid"],
                 drc=base["valid"], diagnostics=dict(Counter(w["severity"] for w in base["diagnostics"])),
                 connected=base["fully_connected"], unconnected=base["unconnected_count"],
@@ -125,6 +228,7 @@ def snapshot(r):
                 copper_reference_passed=pour["reference_passed"], unreferenced_nm=base["metrics"]["unreferenced_nm"],
                 decoupling=dict(Counter(d["status"] for d in base["decoupling"])),
                 reference_analysis=dict(Counter(refs)),
+                si_corners=len(corners), si_corner_metrics=sum(len(row["metrics"]) for row in corners),
                 cases={mode: dict(Counter(c["decision"] for c in cases if c["mode"] == mode))
                        for mode in sorted({c["mode"] for c in cases})},
                 thermal=[m for key, m in metrics(r).items() if key[0] == "thermal"],
@@ -138,6 +242,9 @@ def compare(original, current):
     require(current["plan_sha256"] == original["plan_sha256"], "plan drift")
     for key in ("board_sha256", "sheet_sha256", "effective_policy", "plan", "library", "requirement_evidence_sha256"):
         require(current["inputs"][key] == original["inputs"][key], "changed verification input "+key)
+    prior, now = case_records(original), case_records(current)
+    require(prior, "empty case baseline")
+    case_changes, added = case_differences(prior, now)
     old, new = metrics(original), metrics(current)
     changes = []
     for key in sorted(old.keys() | new.keys()):
@@ -145,6 +252,7 @@ def compare(original, current):
             changes.append(dict(key=key, before=old.get(key), after=new.get(key)))
     left, right = snapshot(original), snapshot(current)
     return dict(before=left, after=right, metrics_before=len(old), metrics_after=len(new), metric_changes=changes,
+                cases_before=len(prior), cases_after=len(now), case_changes=case_changes, additional_evidence=added,
                 changed_summary=sorted(k for k in left if left[k] != right[k]),
                 changed_input_fields=sorted(k for k in original["inputs"].keys() | current["inputs"].keys()
                                             if original["inputs"].get(k) != current["inputs"].get(k)))
@@ -160,7 +268,7 @@ def invoke(args, cwd, env, name, *cmd):
     if cmd[:2] == ("parts", "audit"):
         require(result.returncode == 0, "parts audit unavailable")
     else:
-        success = data["passed"] if cmd[1] == "verify" else data["ready_for_layout"]
+        success = verification_passed(data) if cmd[1] == "verify" else data["ready_for_layout"]
         require(success is (result.returncode == 0), "contradictory CLI result")
     return data
 
@@ -194,8 +302,13 @@ def replay(args, copy, env, params, original, hashes):
                 delta = compare(original, current)
                 save(args.out/"refreshed-comparison.json", delta)
                 report["refreshed"] = delta["after"]
-    report.update(status=current["status"], changed_metrics=len(delta["metric_changes"]))
+    report.update(status=current["status"], changed_metrics=len(delta["metric_changes"]),
+                  changed_cases=len(delta["case_changes"]), additional_evidence=len(delta["additional_evidence"]))
     return report
+
+
+def regression_passed(review):
+    return review["status"] == "PASS" and review["changed_cases"] == review["changed_metrics"] == 0
 
 
 def main():
@@ -244,11 +357,13 @@ def main():
         require(all(digest(copy/name) == h for name, h in files.items()), "board inputs changed during replay")
         require(all(digest(getattr(args, k)) == h for k, h in hashes.items()), "binary changed during replay")
     report = dict(checked_files=len(files), circuitcraft=list(summaries), project=review,
+                  regression_passed=regression_passed(review),
                   production_qualified=False)
     save(args.out/"summary.json", report)
     print(json.dumps(dict(project=review["status"], changed_metrics=review["changed_metrics"],
+                          changed_cases=review["changed_cases"], regression_passed=report["regression_passed"],
                           circuitcraft=list(summaries), production_qualified=False)))
-    if review["status"] != "PASS" or review["changed_metrics"]:
+    if not report["regression_passed"]:
         raise SystemExit(1)
 
 

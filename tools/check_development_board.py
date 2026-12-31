@@ -9,7 +9,8 @@ import math
 from pathlib import Path
 
 from board_coverage import exercise, inventory_row
-from check_library_passives import read, require, run, unique
+from check_preview import invoke, verification_summary
+from check_library_passives import read, require, unique
 from power_run import PIN, bindings, save
 
 # PCB nets are the PCBCraft export from this specific schematic. Do not reuse
@@ -240,14 +241,33 @@ def check(board, library, sdk, binary, matrix, out):
     inventory = {}
     links, values, info = extract(board, library, sdk, inventory)
 
+    verified = {}
+
     def execute(name, mode, text):
         (out/(name+(".cir" if mode == "solve" else ".json"))).write_text(text, encoding="utf-8")
-        data = json.loads(run([binary, mode, "--matrix", matrix, "-"], text),
-                          object_pairs_hook=unique)
+        data, result_digest = invoke(binary, None, [mode, "--matrix", matrix, "-"],
+                                     text.encode(), with_digest=True)
         require(data["input_sha256"] == sha256(text.encode()).hexdigest()
                 and data["matrix"]["backend"] in (("dense", "sparse") if matrix == "auto" else (matrix,)),
                 "wrong solver input or matrix backend")
         save(out/(name+"-result.json"), data)
+        # Verify nominal decks, including the exact embedded study netlists.
+        # Corner combinations are compared against the RC expression in simulate().
+        deck = text if mode == "solve" else json.loads(text)["netlist"]
+        solution = data if mode == "solve" else data["nominal"]
+        require(solution["input_sha256"] == sha256(deck.encode()).hexdigest(), "wrong nominal deck")
+        if mode != "solve":
+            primary, result_digest = invoke(binary, None, ["solve", "--matrix", matrix, "-"],
+                                            deck.encode(), with_digest=True)
+            require(primary == solution, "study nominal differs from the verified standalone solution")
+        report = invoke(binary, None, ["verify", "--matrix", matrix, "-"], deck.encode())
+        save(out/(name+"-verification.json"), report)
+        summary = verification_summary(report, solution, result_digest)
+        require(summary["status"] == "pass", "incomplete Rev A passive checks for "+name)
+        if name in ("RESET", "C6_EN", "banks"):
+            expected = (51 if name == "banks" else 1)*(len(solution["analyses"][0]["time_s"])-1)
+            require(summary["checks"].get("refined_charge") == expected, "missing charge intervals")
+        verified[name] = summary
         return data
 
     results = simulate(links, values, execute)
@@ -261,6 +281,9 @@ def check(board, library, sdk, binary, matrix, out):
                   filters=coverage["filters"], source=info, matrix=matrix, measurements=results,
                   scope="Nominal passive fixtures only. Assumed sources, loads and tolerances.",
                   production_qualified=False)
+    require(set(verified) == {"RESET", "C6_EN", "feedback", "passives", "banks", "filters"},
+            "incomplete nominal verification")
+    report["verification"] = verified
     save(out/"summary.json", report)
     return report
 

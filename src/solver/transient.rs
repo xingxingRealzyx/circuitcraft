@@ -13,6 +13,7 @@ const MAX_TRIALS: usize = 1_000_000;
 
 pub(crate) struct StepControl {
     suggested: f64,
+    error_multiplier: f64,
     remaining: usize,
     shared: Option<Arc<AtomicUsize>>,
 }
@@ -37,6 +38,7 @@ impl StepControl {
         Self {
             suggested: f64::INFINITY,
             remaining: self.remaining,
+            error_multiplier: self.error_multiplier,
             shared: self.shared.clone(),
         }
     }
@@ -53,10 +55,18 @@ impl StepControl {
         Ok(())
     }
 
+    pub(crate) fn verification() -> Self {
+        Self {
+            error_multiplier: 8.,
+            ..Self::new()
+        }
+    }
+
     pub fn new() -> Self {
         Self {
             suggested: f64::INFINITY,
             remaining: MAX_TRIALS,
+            error_multiplier: 1.,
             shared: None,
         }
     }
@@ -353,7 +363,7 @@ impl Solver<'_> {
                     .iter()
                     .any(|q| q.switched(&state, &mid, 0.) || q.switched(&mid, &fine, 0.));
             let estimate = self.state_error(&coarse, &fine, dt, smooth)?;
-            let error = estimate.0;
+            let error = estimate.0 * control.error_multiplier;
             diagnostic = (error > 1.).then_some(estimate);
             let factor = (0.9 / if euler { error.sqrt() } else { error.cbrt() }).clamp(0.1, 4.0);
             control.suggested = dt * factor;

@@ -1,6 +1,6 @@
 //! Sparse unsymmetric complex LU with row scaling and independently pivoted
 //! rows and columns. Indices always refer to original equations/unknowns.
-use super::C;
+use super::{C, Corrections, add_complex};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -19,18 +19,19 @@ impl Default for Row {
     }
 }
 impl Row {
-    fn add(&mut self, col: usize, value: C) {
+    fn add(&mut self, col: usize, value: C) -> C {
+        let mut lost = C::ZERO;
         match self {
             Self::Rail(row) => {
                 let v = row.entry(col).or_default();
-                *v += value;
+                lost = add_complex(v, value);
                 if *v == C::ZERO {
                     row.remove(&col);
                 }
             }
             Self::Packed(row) => match row.binary_search_by_key(&col, |e| e.0) {
                 Ok(k) => {
-                    row[k].1 += value;
+                    lost = add_complex(&mut row[k].1, value);
                     if row[k].1 == C::ZERO {
                         row.remove(k);
                     }
@@ -43,6 +44,7 @@ impl Row {
                 }
             },
         }
+        lost
     }
     fn into_sorted(self) -> Vec<Entry> {
         match self {
@@ -83,6 +85,7 @@ const _: () = assert!(BASE_ENTRIES * (super::MAX_UNKNOWNS / BASE_SIZE) <= u32::M
 pub(super) struct Sparse {
     rows: Vec<Row>,
     rhs: Vec<C>,
+    corrections: Corrections,
 }
 
 /// A single exact match, scoped to a Solver. Never keyed just by sparsity,
@@ -111,18 +114,34 @@ impl Sparse {
         Self {
             rows,
             rhs: vec![C::ZERO; n],
+            corrections: Corrections::default(),
         }
     }
 
     pub fn add(&mut self, row: usize, col: usize, value: C) {
-        if col == self.rhs.len() {
-            self.rhs[row] += value;
-        } else if value != C::ZERO {
-            self.rows[row].add(col, value);
+        if value == C::ZERO {
+            return;
+        }
+        let lost = if col == self.rhs.len() {
+            add_complex(&mut self.rhs[row], value)
+        } else {
+            self.rows[row].add(col, value)
+        };
+        self.corrections.record(row, col, lost);
+    }
+
+    fn finish(&mut self) {
+        for ((row, col, _), lost) in std::mem::take(&mut self.corrections).0 {
+            if col == self.rhs.len() {
+                self.rhs[row] += lost;
+            } else if lost != C::ZERO {
+                self.rows[row].add(col, lost);
+            }
         }
     }
 
-    pub(super) fn defect(&self, x: &[C]) -> f64 {
+    pub(super) fn defect(mut self, x: &[C]) -> f64 {
+        self.finish();
         let mut norm = 0f64;
         for (row, b) in self.rows.iter().zip(&self.rhs) {
             let r = row.defect(*b, x);
@@ -140,7 +159,8 @@ impl Sparse {
     // Powers of two preserve the significands and no coefficient is
     // dropped. Repivot, then check the original equations in their
     // original units. The transient cache never sees the scaled order.
-    pub(super) fn equilibrate(self, labels: &[String]) -> Option<Vec<C>> {
+    pub(super) fn equilibrate(mut self, labels: &[String]) -> Option<Vec<C>> {
+        self.finish();
         let rows: Vec<_> = self.rows.into_iter().map(Row::into_sorted).collect();
         let mut col_max = vec![0_f64; self.rhs.len()];
         let mut row_max = Vec::with_capacity(self.rhs.len());
@@ -160,6 +180,7 @@ impl Sparse {
         let mut balanced = Self {
             rows: vec![Row::default(); rows.len()],
             rhs: self.rhs.clone(),
+            corrections: Corrections::default(),
         };
         for v in &mut col_max {
             if *v == 0. {
@@ -201,7 +222,8 @@ impl Sparse {
         Some(x)
     }
 
-    pub fn solve(self, labels: &[String], cache: &Cache) -> Result<Vec<C>, String> {
+    pub fn solve(mut self, labels: &[String], cache: &Cache) -> Result<Vec<C>, String> {
+        self.finish();
         let rows: Vec<_> = self.rows.into_iter().map(Row::into_sorted).collect();
         let mut slot = cache.0.borrow_mut();
         if let Some(f) = slot.as_ref()

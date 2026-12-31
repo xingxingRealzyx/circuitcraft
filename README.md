@@ -32,6 +32,7 @@ target/release/circuitcraft solve examples/orion-reset.cir > target/reset.json
 
 | 任务 | 命令 | 样例与使用说明 |
 | --- | --- | --- |
+| 复核电流守恒、模型方程、时间步和矩阵一致性 | `verify` | [数值核验与覆盖范围](docs/verification.md) |
 | 验证启动峰值、负载阶跃、纹波及稳态 | `periodic`、`solve` | [同步降压与闭环 PI 控制](docs/power.md) |
 | 长瞬态只保存指定波形 | `check-trace`、`trace` | [探针请求](examples/power/trace.json)、[Gear 积分与诊断](docs/gear.md) |
 | 分析电感饱和与绕组损耗 | `solve`、`trace` | [磁链、偏置与交流阻抗](docs/magnetics.md) |
@@ -63,6 +64,7 @@ target/release/circuitcraft solve examples/orion-reset.cir > target/reset.json
 - **P2 开发版。** 增加[半导体模型与换向对照](docs/semiconductor-p2.md)、[模拟前端](docs/analog.md)、[频谱与信号质量](docs/spectrum.md)、[相关容差和最坏组合](docs/study.md)、[多核扫描与长瞬态](docs/power.md)、[稀疏消元优化](docs/matrix.md)及[开发板局部网络回归](docs/board-regression.md)。物理器件的实测校准仍待补充。
 - **P3 开发版。** [稀疏矩阵与规模复测](docs/matrix.md)覆盖 32,768 个未知量。[混合仿真](docs/mixed.md)支持长时反馈、按探针和时间窗口记录以及逐拍周期检查。[macOS 工作台](docs/desktop.md)可独立运行，也可从新版 PCBCraft 打开只读波形并返回定位。
 - **P4 内部验证。** [独立桌面包与兼容性](docs/desktop-delivery.md)支持协议发现、输入与结果核对、[离线示例复验](docs/preview-checks.md)和[安装回退](docs/preview-install.md)。macOS 已运行[本机压力测试](docs/stress.md)及 PCBCraft 双向联动。Windows x64 已交叉编译，原生安装、WebView2 和交互仍待实机验证。
+- **P5 数值可信度。** [核验报告](docs/verification.md)可定位最差探针和样点，保留跳过原因，按输出摘要绑定求解结果。内测包增加示例数值复核，工程回归比较每项工况与角点。
 
 ## 更多命令行示例
 
@@ -146,6 +148,8 @@ target/release/circuitcraft study examples/divider-study.json > target/divider.j
 - `.ac` 使用实际直流偏置处的导数。直流分析中电荷支路电流为零。瞬态对端口电荷积分。每个启用的内部电荷支路占一个矩阵未知量。第一端电流包含相应位移电流，内部支路不单列。外接寄生网络时应核对是否重复计入。
 
 ## 输出约定
+
+本节说明 `solve`。`verify` 另有[核验退出码](docs/verification.md#读报告)。
 
 成功时标准输出是一个 UTF-8 JSON 对象。失败时进程返回非零状态，标准错误输出含 `error` 的 JSON 对象，分析失败不会返回部分波形。
 

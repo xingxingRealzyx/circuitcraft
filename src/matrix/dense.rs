@@ -1,23 +1,35 @@
 //! Dense complex elimination for small circuit blocks. The ground row is fixed.
 //! A zero pivot is reported to the caller, never repaired with a hidden shunt.
-use num_complex::Complex64 as C;
+use super::{C, Corrections, add_complex};
 
 pub(super) struct Dense {
     rows: Vec<Vec<C>>,
+    corrections: Corrections,
 }
 
 impl Dense {
     pub fn new(size: usize) -> Self {
         let mut rows = vec![vec![C::ZERO; size + 1]; size];
         rows[0][0] = C::ONE;
-        Self { rows }
+        Self {
+            rows,
+            corrections: Corrections::default(),
+        }
     }
 
     pub fn add(&mut self, row: usize, col: usize, value: impl Into<C>) {
-        self.rows[row][col] += value.into();
+        let lost = add_complex(&mut self.rows[row][col], value.into());
+        self.corrections.record(row, col, lost);
     }
 
-    pub(super) fn defect(&self, x: &[C]) -> f64 {
+    fn finish(&mut self) {
+        for ((row, col, _), lost) in std::mem::take(&mut self.corrections).0 {
+            self.rows[row][col] += lost;
+        }
+    }
+
+    pub(super) fn defect(mut self, x: &[C]) -> f64 {
+        self.finish();
         let n = x.len();
         let mut norm = 0f64;
         for row in &self.rows {
@@ -31,6 +43,7 @@ impl Dense {
     }
 
     pub fn solve(mut self, labels: &[String]) -> Result<Vec<C>, String> {
+        self.finish();
         let n = self.rows.len();
         for (i, row) in self.rows.iter_mut().enumerate() {
             let scale = row[..n].iter().map(|z| z.norm()).fold(0.0, f64::max);

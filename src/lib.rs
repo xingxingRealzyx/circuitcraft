@@ -16,6 +16,7 @@ pub mod stability;
 pub mod study;
 mod subckt;
 pub mod trace;
+pub mod verify;
 mod waveform;
 
 use circuit::{Analysis, Circuit, Kind};

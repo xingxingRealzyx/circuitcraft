@@ -1,7 +1,7 @@
 //! Real-valued sparse refactorization for successive transient Newton solves.
 //! Plan only the fill locations. Each stamp, pivot, RHS and residual is numeric.
 use super::{
-    C,
+    C, accumulate,
     sparse::{Cache, Sparse},
 };
 use std::cell::RefCell;
@@ -184,28 +184,40 @@ impl Plan {
         self.rhs.fill(0.);
         self.matrix.fill(0.);
         self.scales.fill(0.);
+        // Until scaling, factor and work slots are available to accumulate
+        // the same corrections as sparse assembly, without allocating.
+        self.work.fill(0.);
+        self.factors.fill(0.);
         for (&(i, j, v), &(r, c, dst)) in data.iter().zip(&self.pattern) {
             if (i, j) != (r, c) {
                 return None;
             }
             let k = dst as usize;
-            if j as usize == n {
-                self.rhs[k] += v;
+            let (sum, correction) = if j as usize == n {
+                (&mut self.rhs[k], &mut self.work[k])
             } else {
-                self.matrix[k] += v;
+                (&mut self.matrix[k], &mut self.factors[k])
+            };
+            let lost = accumulate(sum, v);
+            if lost != 0. && accumulate(correction, lost) != 0. {
+                // The single scratch term is insufficient. Reassemble all
+                // stamps with the expandable sparse accumulator.
+                return None;
             }
         }
-        for (&(i, _), v) in self.slots.iter().zip(&self.matrix) {
+        for ((&(i, _), v), correction) in self.slots.iter().zip(&mut self.matrix).zip(&self.factors)
+        {
+            *v += correction;
             let i = i as usize;
             self.scales[i] = self.scales[i].max(v.abs());
         }
         let a = &mut self.factors;
-        a.fill(0.);
         for (k, &(i, _)) in self.slots.iter().enumerate() {
             a[k] = self.matrix[k] / self.scales[i as usize];
         }
         let b = &mut self.work;
         for (i, v) in b.iter_mut().enumerate().skip(1) {
+            self.rhs[i] += *v;
             *v = self.rhs[i] / self.scales[i];
         }
         for p in &self.pivots {
@@ -261,6 +273,24 @@ impl Plan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reused_plan_preserves_small_rhs_and_diagonal_after_cancellation() {
+        let reuse = Reuse::default();
+        let cache = Cache::default();
+        let labels = ["0", "out"].map(String::from);
+        for expected in [1., 2., -0.5] {
+            let mut row = Real::new(2);
+            for (col, small) in [(1, 1e-9), (2, 1e-9 * expected)] {
+                for v in [1e9, small, -1e9] {
+                    row.add(1, col, C::from(v));
+                }
+            }
+            let x = row.solve(&labels, &cache, &reuse, false).unwrap();
+            assert_eq!(x[1], C::from(expected));
+        }
+        assert_eq!(reuse.1.get(), 2);
+    }
 
     #[test]
     fn maximum_rhs_index_is_distinct_from_the_last_diagonal() {

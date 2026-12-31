@@ -9,10 +9,56 @@ use dense::Dense;
 use num_complex::Complex64 as C;
 use serde::Serialize;
 use sparse::Sparse;
+use std::collections::BTreeMap;
 
 pub(crate) use sparse::Cache;
 pub const DENSE_LIMIT: usize = 256;
 pub const MAX_UNKNOWNS: usize = 32_768;
+
+// Neumaier summation while stamping. The next term can be larger than
+// the running sum (including after cancellation), in either component.
+#[inline]
+fn accumulate(sum: &mut f64, value: f64) -> f64 {
+    let old = *sum;
+    *sum = old + value;
+    if old.abs() >= value.abs() {
+        (old - *sum) + value
+    } else {
+        (value - *sum) + old
+    }
+}
+
+#[inline]
+fn add_complex(sum: &mut C, value: C) -> C {
+    C::new(
+        accumulate(&mut sum.re, value.re),
+        accumulate(&mut sum.im, value.im),
+    )
+}
+
+// Only inexact additions need storage. Keep it separate until the end of
+// assembly: a subsequent stamp can cancel an entry (even remove a sparse
+// slot), leaving its roundoff as the entire coefficient or excitation.
+#[derive(Default)]
+struct Corrections(BTreeMap<(usize, usize, usize), C>);
+
+impl Corrections {
+    fn record(&mut self, row: usize, col: usize, mut lost: C) {
+        // A correction can itself suffer cancellation, e.g. 1e30 + 1e9
+        // + 1e-9 - 1e9 - 1e30. Allocate another term only if this happens.
+        // BTreeMap visits each slot in order from the first term down.
+        let mut level = 0;
+        while lost != C::ZERO {
+            let term = self.0.entry((row, col, level)).or_default();
+            if *term == C::ZERO || !lost.is_finite() {
+                *term = lost;
+                break;
+            }
+            lost = add_complex(term, lost);
+            level += 1;
+        }
+    }
+}
 
 /// Auto preserves the dense solver on small decks. Explicit requests never
 /// switch algorithms after a failed factorization.
@@ -151,8 +197,8 @@ impl Matrix {
 
     /// Infinity norm of the unscaled physical residual, for choosing
     /// a Newton step only. Acceptance uses the full component checks.
-    pub fn defect(&self, x: &[C]) -> f64 {
-        match &self.storage {
+    pub fn defect(self, x: &[C]) -> f64 {
+        match self.storage {
             Storage::Dense(a) => a.defect(x),
             Storage::Sparse(a) => a.defect(x),
             Storage::Real(_) => unreachable!(),
