@@ -68,6 +68,7 @@ target/release/circuitcraft solve examples/orion-reset.cir > target/reset.json
 - **P5 数值可信度。** [核验报告](docs/verification.md)可定位最差探针和样点，保留跳过原因，按输出摘要绑定求解结果。内测包增加示例数值复核，工程回归比较每项工况与角点。
 - **P6 参数校准。** [测量导入与留出验证](docs/calibration.md)区分实测和合成数据，报告参数可辨识性、验证集退化及不确定度。已用解析解和外部求解器复验三类电路。
 - **P7 工作台核验。** [数值核验面板](docs/desktop.md#数值核验)支持定位最差样点、查看缺项和返回原波形。亮暗主题、中英文和紧凑窗口共用当前求解结果。
+- **P8 器件与行为源。** 新增 [BJT 正反向 Early 效应](docs/bjt-early.md)，并可在 [E/G 复合表达式](docs/behavior.md)中引用同作用域的独立电压源电流。
 
 ## 更多命令行示例
 
@@ -146,7 +147,7 @@ target/release/circuitcraft study examples/divider-study.json > target/divider.j
 - [MOS 栅极交叠电容](examples/mos-overlap.cir)支持 NMOS 和 PMOS 的 `CGSO`、`CGDO`、`CGBO`。单位为 F/m，取非负值，默认 0。任一项非零时，实例须显式给出正值 W 和 L，单位为米。衬底与源极相接，未引入侧向扩散，因此栅源间总交叠电容为 `CGSO × W + CGBO × L`，栅漏间为 `CGDO × W`。电容固定在物理端口上，沟道反向时接线不变。
 - [CMOS 翻转](examples/cmos-charge.cir)使用显式 `TOX`、`W` 和 `L` 计算准静态长沟道反型电荷，采用 Ward–Dutton 线性分配。[漏结电容](examples/mos-junction.cir)使用 `CBD` 或 `CJ × AD`，支持 `PB`、`MJ` 和 `FC`。完整参数、极性与适用范围见[动态模型](docs/charge.md)。
 - [二极管反向恢复](examples/diode-recovery.cir)支持 `CJO`、`VJ`、`M`、`FC` 和 `TT`，正向储存的电荷会影响反向电流。
-- [NPN](examples/bjt-stage.cir) 和 [PNP](examples/pnp-stage.cir) 使用双结 Ebers–Moll 模型。默认 `.model tr NPN(IS=1e-16 BF=100 BR=1 NF=1 NR=1)`。包含正向和反向输运以及基极电流。[开关样例](examples/bjt-switch.cir)演示两个结的耗尽电容以及正反向渡越时间 `TF`、`TR`。可用 `IKF`、`IKR` 启用[双向高注入](docs/semiconductor-p2.md)。未计 Early 效应和击穿。
+- [NPN](examples/bjt-stage.cir) 和 [PNP](examples/pnp-stage.cir) 使用双结 Ebers–Moll 模型。默认 `.model tr NPN(IS=1e-16 BF=100 BR=1 NF=1 NR=1)`。包含正向和反向输运以及基极电流。[开关样例](examples/bjt-switch.cir)演示两个结的耗尽电容以及正反向渡越时间 `TF`、`TR`。可用 `IKF`、`IKR` 启用[双向高注入](docs/semiconductor-p2.md)。开发版支持 [VAF 与 VAR 的正反向 Early 效应](docs/bjt-early.md)。未计击穿。
 - [单极点运放](examples/opamp.cir)使用本工具扩展 `.model op OPAMP(AOL=100k GBW=1meg ROUT=10)`，示例字段值也是默认参数。内部极点为 GBW/AOL Hz。开环极点电压按电源轨限幅，串联 ROUT Ω 后接到输出。限幅区小信号跟随对应电源。输入端和供电检测端无负载，未模拟电源消耗、压摆率、共模限制和真实过载恢复。不要据此估算功耗。可用[内置 CC_OP](docs/analog.md)模拟压摆率与输入失调。跨工具对照可用[受控源和 RC 等效电路](examples/feedback.cir)复核未限幅、零输出电阻的情形。
 - `.ac` 使用实际直流偏置处的导数。直流分析中电荷支路电流为零。瞬态对端口电荷积分。每个启用的内部电荷支路占一个矩阵未知量。第一端电流包含相应位移电流，内部支路不单列。外接寄生网络时应核对是否重复计入。
 

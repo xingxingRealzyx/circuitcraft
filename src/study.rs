@@ -400,6 +400,8 @@ impl Device {
             (Kind::Q { model, .. }, "br") => &mut model.br,
             (Kind::Q { model, .. }, "ikf") => &mut model.ikf,
             (Kind::Q { model, .. }, "ikr") => &mut model.ikr,
+            (Kind::Q { model, .. }, "vaf") => &mut model.vaf,
+            (Kind::Q { model, .. }, "var") => &mut model.var,
             (Kind::M { model, .. }, "beta") => &mut model.beta,
             (Kind::M { .. }, "vto") => &mut self.vto,
             (Kind::M { model, .. }, "nfactor") => &mut model.nfactor,
@@ -443,6 +445,13 @@ impl Device {
                     .any(|&v| v > 0. && !v.recip().is_finite()) =>
             {
                 return Err("BJT high-injection coefficient out of range".into());
+            }
+            Kind::Q { model, .. }
+                if [model.vaf, model.var]
+                    .iter()
+                    .any(|&v| v > 0. && !v.recip().is_finite()) =>
+            {
+                return Err("BJT Early coefficient out of range".into());
             }
             Kind::R(value) if !value.recip().is_finite() => {
                 return Err("resistor conductance out of range".into());

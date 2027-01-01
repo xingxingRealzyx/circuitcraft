@@ -1,5 +1,5 @@
 //! Keep the behavioral expression intact while binding static fields and
-//! preserving the same node namespace as the terminals of the driving source.
+//! preserving instance-local node and voltage-source names.
 use super::{Budget, Expression, Frame, MAX_INPUT_BYTES, Res, valid_name};
 use crate::parser::identifier;
 
@@ -10,6 +10,7 @@ pub(super) struct Template<'a> {
 enum Part<'a> {
     Text(&'a str),
     Node(&'a str),
+    Current(&'a str),
     Constant(Expression),
 }
 
@@ -17,15 +18,16 @@ fn is_word(c: u8) -> bool {
     c.is_ascii_alphanumeric() || c == b'_'
 }
 
-fn voltage(s: &str, i: usize) -> bool {
+fn probe(s: &str, i: usize) -> bool {
     let bytes = s.as_bytes();
-    matches!(bytes[i], b'v' | b'V')
+    matches!(bytes[i], b'v' | b'V' | b'i' | b'I')
         && (i == 0 || !is_word(bytes[i - 1]))
         && s[i + 1..].trim_start().starts_with('(')
 }
 
 fn is_dynamic(s: &str) -> bool {
-    s.match_indices(['v', 'V']).any(|(i, _)| voltage(s, i))
+    s.match_indices(['v', 'V', 'i', 'I'])
+        .any(|(i, _)| probe(s, i))
 }
 
 fn matching(text: &str) -> Res<usize> {
@@ -97,7 +99,7 @@ impl<'a> Template<'a> {
         Ok(Self { parts, suffix: "" })
     }
 
-    // Outside V(...) probes, a bare identifier can be a scoped parameter.
+    // Outside V(...) and I(...) probes, a bare identifier can be a scoped parameter.
     // Consume a whole alphanumeric run so suffixes and exponents stay intact.
     fn text(&mut self, text: &'a str) -> Res<()> {
         let bytes = text.as_bytes();
@@ -129,8 +131,8 @@ impl<'a> Template<'a> {
 
     fn segment(&mut self, mut input: &'a str) -> Res<()> {
         while let Some(i) = input
-            .match_indices(['{', 'v', 'V'])
-            .find_map(|(i, c)| (c == "{" || voltage(input, i)).then_some(i))
+            .match_indices(['{', 'v', 'V', 'i', 'I'])
+            .find_map(|(i, c)| (c == "{" || probe(input, i)).then_some(i))
         {
             if i > 0 {
                 self.text(&input[..i])?;
@@ -149,9 +151,18 @@ impl<'a> Template<'a> {
                 input = &remaining[end + 1..];
             } else {
                 let pins = remaining.trim_start().strip_prefix('(').unwrap();
-                let (args, rest) = pins
-                    .split_once(')')
-                    .ok_or("missing ')' in VALUE voltage probe")?;
+                let (args, rest) = pins.split_once(')').ok_or("missing ')' in VALUE probe")?;
+                if matches!(input.as_bytes()[i], b'i' | b'I') {
+                    let source = args.trim();
+                    if !identifier(source) || !source.starts_with(['v', 'V']) {
+                        return Err(
+                            "expected I(Vsource) with one independent voltage source".into()
+                        );
+                    }
+                    self.parts.push(Part::Current(source));
+                    input = rest;
+                    continue;
+                }
                 self.parts.push(Part::Text("V("));
                 for (n, pin) in args.split(',').enumerate() {
                     if n >= 2 || !identifier(pin.trim()) {
@@ -178,6 +189,7 @@ impl<'a> Template<'a> {
         budget: &mut Budget,
         node: impl Fn(&str) -> String,
         hierarchical: bool,
+        path: &str,
     ) -> Res<String> {
         let mut raw = String::from("{");
         for part in &self.parts {
@@ -188,6 +200,20 @@ impl<'a> Template<'a> {
                         return Err(format!("invalid VALUE probe {s}"));
                     }
                     raw.push_str(&node(s));
+                }
+                Part::Current(source) => {
+                    // This names a component, never a formal pin. The flattened
+                    // spelling must match the independent source in this instance.
+                    if hierarchical && !valid_name(source) {
+                        return Err(format!("invalid current probe {source}"));
+                    }
+                    raw.push_str("I(");
+                    if !path.is_empty() {
+                        raw.push_str("V:");
+                        raw.push_str(path);
+                    }
+                    raw.push_str(source);
+                    raw.push(')');
                 }
                 Part::Constant(e) => {
                     raw.push_str(&format!("({:e})", frame.eval(e, budget)?));

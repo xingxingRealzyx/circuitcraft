@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Compare fixed P2 semiconductor fixtures to independent local ngspice runs."""
+"""Compare fixed semiconductor fixtures to independent local ngspice runs."""
 import argparse
 from hashlib import sha256
 import json
@@ -14,6 +14,8 @@ from compare_ngspice import ROOT, compare, execute, reference
 # The external engine may execute control statements. Only stage the exact,
 # reviewed fixture bytes. Never pass a user-provided deck to ngspice.
 FIXTURES = {
+    "bjt-early": "90c7be05c63b17841d3640ffb3a43100250aa2a3658311039c0e35388b019f4b",
+    "bjt-early-reverse": "338d2c69896199783cda42ea7227b2e9236fbd2cab6526f829e85e931738c74d",
     "bjt-reverse": "fa7ffba2277d42735e5b27e91970c41cc57991fc9b0991cc44bcc317acc485be",
     "bjt-injection": "04fb9a919b313b18896da89f1523071fc91c31e04bc7c75b4e7bb6e6da2c831c",
     "mos-recovery": "dabdd6b4a08ab2e0e5eebfeef8e087a36bdee14b80c1d183c1bb8ee6300e3e78",

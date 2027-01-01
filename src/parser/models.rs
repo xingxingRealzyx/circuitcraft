@@ -349,7 +349,7 @@ pub(crate) fn parse_model(args: &[&str]) -> Parsed<(String, Model)> {
         ],
         "npn" | "pnp" => &[
             "is", "bf", "br", "nf", "nr", "cje", "vje", "mje", "cjc", "vjc", "mjc", "fc", "tf",
-            "tr", "kf", "af", "ikf", "ikr",
+            "tr", "kf", "af", "ikf", "ikr", "vaf", "var",
         ],
         "nmos" | "pmos" => &[
             "level", "kp", "vto", "lambda", "cgso", "cgdo", "cgbo", "tox", "cbd", "cj", "pb", "mj",
@@ -373,7 +373,9 @@ pub(crate) fn parse_model(args: &[&str]) -> Parsed<(String, Model)> {
             "ikf" if kind == "d" && value != 0. => {
                 return Err("only IKF=0 is supported for diodes".into());
             }
-            "ikf" | "ikr" => value == 0. || (value > 0. && value.recip().is_finite()),
+            "ikf" | "ikr" | "vaf" | "var" => {
+                value == 0. || (value > 0. && value.recip().is_finite())
+            }
             "nfactor" => (1.0..=10.).contains(&value),
             "vh" => value == 0.,
             _ => value > 0.,
@@ -464,6 +466,8 @@ pub(crate) fn parse_model(args: &[&str]) -> Parsed<(String, Model)> {
                 br: get("br", 1.),
                 ikf: get("ikf", 0.),
                 ikr: get("ikr", 0.),
+                vaf: get("vaf", 0.),
+                var: get("var", 0.),
             })
         }
         "nmos" | "pmos" => {

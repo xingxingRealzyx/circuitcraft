@@ -125,9 +125,18 @@ pub(crate) fn parse_at(text: &str, override_c: Option<f64>) -> Parsed<Circuit> {
             }
             let p = node(words[1]).map_err(at)?;
             let n = node(words[2]).map_err(at)?;
-            let expr =
-                crate::behavior::parse(&raw[index..], words[3].eq_ignore_ascii_case("table"), node)
-                    .map_err(at)?;
+            let expr = crate::behavior::parse(
+                &raw[index..],
+                words[3].eq_ignore_ascii_case("table"),
+                node,
+                |source| {
+                    names
+                        .get(&source.to_ascii_lowercase())
+                        .copied()
+                        .ok_or_else(|| format!("unknown sensing voltage source {source}"))
+                },
+            )
+            .map_err(at)?;
             (
                 p,
                 n,

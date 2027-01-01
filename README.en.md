@@ -66,6 +66,8 @@ The [reset fixture](examples/orion-reset.cir) charges 1 µF through 10 kΩ from 
 
 `check` inspects structure, sizes and sample budgets. A valid input may still have a singular matrix or fail to converge during `solve`. The CLI accepts a filename or `-` for standard input. Failures return a nonzero exit code and a diagnostic on standard error.
 
+The development solver supports [forward and reverse BJT Early voltages](docs/bjt-early.md) and [current sensing in behavioral expressions](examples/analog/current-sense.cir). Use `I(Vsense)` inside an E or G expression to read an independent voltage source in the same scope.
+
 ## Inputs and reports
 
 - Give the netlist a title on line one, use node `0` for ground and finish with `.end`. Use `1u` for 1 µF. Both `M` and `m` mean milli. Use `MEG` for a million.

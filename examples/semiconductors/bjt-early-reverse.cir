@@ -1,0 +1,13 @@
+Reverse-active PNP output conductance, synthetic 27 C fixture
+VCC rail 0 DC -2 AC 1 PWL(0 -2 10n -2 40n -4 60n -4 90n -1.2 110n -1.2)
+VIN drive 0 -.82
+RB drive b 100
+RE rail out 22
+VSENSE 0 col 0
+Q1 col b out np
+.model np PNP(IS=1f BF=120 BR=4 VAF=45 VAR=12 IKF=10m IKR=5m TF=1.5n TR=4n CJE=3p CJC=1p)
+.op
+.dc VCC -4.2 -1.2 .05
+.ac dec 10 1k 1g
+.tran 100p 110n
+.end

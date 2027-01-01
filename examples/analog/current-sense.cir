@@ -1,0 +1,13 @@
+Inline current sensor with voltage product and bipolar transfer
+Vdrive in 0 DC 2 AC 1
+Vref ref 0 DC .5 AC 2 90
+* Isolate load current with a zero-volt series source. Both sources read Vsense before its declaration.
+Esense product 0 VALUE={1k * I(Vsense) * V(in,ref)}
+Gmirror 0 read TABLE {I(Vsense) + .25 * I(Vdrive)} = (-3m,-6m) (0,0) (3m,6m)
+Rread read 0 1k
+Vsense in load 0
+Rload load 0 1k
+.op
+.ac lin 1 1k 1k
+.dc Vdrive -5 5 1
+.end

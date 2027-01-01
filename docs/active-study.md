@@ -38,6 +38,7 @@ target/release/circuitcraft study examples/power/active-study.json
 | OPAMP | `AOL`、`GBW`、`ROUT` | 线性开环增益、增益带宽积 Hz、输出电阻 Ω。GBW 适用于交流、瞬态和噪声分析 |
 | OPAMP | `EN`、`IN`、`FCORNER` | 输入电压噪声 V/√Hz、电流噪声 A/√Hz、电压噪声转角频率 Hz，仅用于 `.noise` |
 | NPN、PNP | `IKF`、`IKR` | 正反向高注入拐点电流 A，原模型需已启用该参数 |
+| NPN、PNP | `VAF`、`VAR` | [正反向 Early 电压](bjt-early.md)，单位 V，原模型需已启用该参数 |
 | NMOS、PMOS | `NFACTOR` | 弱反型斜率因子，要求所有试验值在 1 至 10 内 |
 
 ## 温度和求解边界

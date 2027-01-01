@@ -227,8 +227,98 @@ Emul m 0 POLY(2) (a,0) (b,0) 0 0 0 0 1
         close(ac.voltages_v["z"][0][0], 0.004);
         close(dc.currents_a["G:X1:Gread"][0], 0.002);
     }
-    for bad in ["I(Vtest)", "I(Vprobe,R1)", "I(R1)", "I(Vprobe)+1"] {
+    for bad in [
+        "I(Vtest)",
+        "I(Vprobe,R1)",
+        "I(R1)",
+        "I(Vtest)+1",
+        "I(V:X1:Vprobe)+1",
+    ] {
         assert!(check(&deck.replace("I(Vprobe)", bad)).is_err());
     }
     assert!(check(&deck.replace("(a,0)", "(a,0,0)")).is_err());
+}
+
+#[test]
+fn scoped_current_probes_follow_instances_for_tr_bdf2_and_gear_transients() {
+    // Pin and independent source deliberately share a name. Forward references
+    // must bind the local component, including through nested dynamic braces.
+    let deck = "Nested current probes
+Vdrive src 0 PWL(0 0 1u 2)
+Vprobe decoy 0 0
+Rdummy decoy 0 100
+Xfirst src a y wrapper load=1k
+Xsecond src b z wrapper load=2k
+.subckt wrapper in out mirror params: load=250
+Xinner in out mirror sensor r={load}
+.ends
+.subckt sensor vProbe out mirror params: r=500
+Eamp out 0 VALUE {IF(i ( vPROBE )>0, {1k*I(Vprobe)}*V(vProbe),0)}
+Gread 0 mirror TABLE {2*I(vprobe)} = (0,0) (5m,10m)
+Rread mirror 0 1k
+Vprobe vProbe sense 0
+Rload sense 0 {r}
+.ends
+.tran 50n 1u
+.end";
+    for backend in BACKENDS {
+        for gear in [false, true] {
+            let mut request = json!({"netlist":deck,"voltages":["a","b","y","z"],"currents":["G:Xsecond:Xinner:Gread"]});
+            if gear {
+                request["integration"] = json!("gear");
+            }
+            let r = trace::solve_with_backend(&request.to_string(), backend).unwrap();
+            assert_eq!(r.time_s.len(), 21);
+            for (i, &t) in r.time_s.iter().enumerate() {
+                let x = t * 2e6;
+                close(r.traces.voltages_v["a"][i], x * x);
+                close(r.traces.voltages_v["b"][i], 0.5 * x * x);
+                close(r.traces.voltages_v["y"][i], 4. * x);
+                close(r.traces.voltages_v["z"][i], 2. * x);
+                close(r.traces.currents_a["G:Xsecond:Xinner:Gread"][i], 2e-3 * x);
+            }
+        }
+    }
+}
+
+#[test]
+fn current_probe_scope_is_validated_in_unused_definitions_and_inactive_arms() {
+    for bad in [
+        "I()",
+        "I(V1,0)",
+        "I(V1 V2)",
+        "I({source})",
+        "I(R1)",
+        "I(E1)",
+        "I(I1)",
+        "I(Vtop)",
+        "I(Vmissing)",
+        "I(V:X1:V1)",
+        "I(v1)+I(Vtop)",
+    ] {
+        let deck = format!(
+            "Unused subcircuit
+Vtop p 0 1
+.subckt unused x
+E1 y 0 VALUE {{IF(0,{bad},1)}}
+V1 x n 0
+R1 n 0 1k
+I1 n 0 1u
+.ends
+.op
+.end"
+        );
+        assert!(check(&deck).is_err(), "accepted {bad}");
+    }
+    let cross = "Cross-hierarchy reference
+Vdrive p 0 1
+X1 p sensor
+.subckt sensor x
+Vprobe x n 0
+R1 n 0 1k
+.ends
+Eout out 0 TABLE {1k*I(V:X1:Vprobe)} (0,0) (1,2)
+.op
+.end";
+    assert!(check(cross).is_err());
 }

@@ -13,7 +13,7 @@ impl Solver<'_> {
             let Kind::Behavior { expr, .. } = &e.kind else {
                 return None;
             };
-            expr.crossing(a, b, affine)
+            expr.bind(&self.branches).crossing(a, b, affine)
         });
         let switches = self.nonlinear.iter().filter_map(|e| {
             let Kind::S { plus, minus, model } = e.kind else {

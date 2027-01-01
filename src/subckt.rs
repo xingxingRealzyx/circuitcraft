@@ -230,17 +230,29 @@ impl<'a> Scope<'a> {
             }
             if let Some(template) = &line.behavioral {
                 let raw = template
-                    .render(frame, budget, str::to_owned, hierarchical)
+                    .render(frame, budget, str::to_owned, hierarchical, "")
                     .map_err(|e| line.error(e))?;
                 let mut nodes = HashMap::new();
-                crate::behavior::parse(&raw, w[3] == "TABLE", |n| {
-                    let index = nodes.len() + 1;
-                    Ok(if n == "0" {
-                        0
+                // Check even unused definitions and inactive IF branches.
+                // The flat parser binds the actual element index later.
+                let source = |name: &str| {
+                    if self.names.contains(&name.to_ascii_lowercase()) {
+                        Ok(0)
                     } else {
-                        *nodes.entry(n.to_ascii_lowercase()).or_insert(index)
-                    })
-                })
+                        Err(format!(
+                            "I({name}) requires an independent voltage source in the same scope"
+                        ))
+                    }
+                };
+                crate::behavior::parse(
+                    &raw,
+                    w[3] == "TABLE",
+                    |n| {
+                        let index = nodes.len() + 1;
+                        Ok(*nodes.entry(n.to_ascii_lowercase()).or_insert(index))
+                    },
+                    source,
+                )
                 .map_err(|e| line.error(e))?;
                 continue;
             }
@@ -409,7 +421,7 @@ impl Output {
             }
             if let Some(template) = &line.behavioral {
                 let expr = template
-                    .render(frame, &mut self.budget, node, !path.is_empty())
+                    .render(frame, &mut self.budget, node, !path.is_empty(), path)
                     .map_err(|e| line.error(e))?;
                 self.write(" ")?;
                 self.write(&expr)?;

@@ -35,6 +35,7 @@ enum Op {
 enum Term {
     Literal(f64),
     Voltage(usize),
+    Current(usize), // element index, including forward references
     Neg(Id),
     Abs(Id),
     Exp(Id),
@@ -49,21 +50,28 @@ pub(crate) struct Expr {
     table: Vec<(f64, f64)>,
 }
 
-struct Parser<'a, F> {
+struct Parser<'a, F, G> {
     rest: &'a str,
     node: F,
+    source: G,
     terms: Vec<Term>,
 }
 
-/// Bind each voltage probe during parsing, including probes in inactive arms.
+/// Bind each voltage and current probe during parsing, including probes in inactive arms.
 /// Numeric parameters must already have been expanded by the caller.
-pub(crate) fn parse(raw: &str, table: bool, node: impl FnMut(&str) -> Res<usize>) -> Res<Expr> {
+pub(crate) fn parse(
+    raw: &str,
+    table: bool,
+    node: impl FnMut(&str) -> Res<usize>,
+    source: impl FnMut(&str) -> Res<usize>,
+) -> Res<Expr> {
     if raw.len() > MAX_BYTES || !raw.is_ascii() {
         return Err("VALUE needs at most 16384 ASCII bytes".into());
     }
     let mut p = Parser {
         rest: raw.trim(),
         node,
+        source,
         terms: Vec::new(),
     };
     p.take("=");
@@ -149,7 +157,7 @@ fn transfer(table: &[(f64, f64)], x: f64) -> (f64, f64) {
     (b + (x - a) * slope, slope)
 }
 
-impl<'a, F: FnMut(&str) -> Res<usize>> Parser<'a, F> {
+impl<'a, F: FnMut(&str) -> Res<usize>, G: FnMut(&str) -> Res<usize>> Parser<'a, F, G> {
     fn take(&mut self, token: &str) -> bool {
         if let Some(s) = self.rest.strip_prefix(token) {
             self.rest = s.trim_start();
@@ -196,15 +204,20 @@ impl<'a, F: FnMut(&str) -> Res<usize>> Parser<'a, F> {
         self.push(Term::Literal(value))
     }
 
-    fn voltage(&mut self) -> Res<Id> {
+    fn probe_name(&mut self) -> Res<&'a str> {
         let len = self
             .rest
             .find(|c: char| c.is_ascii_whitespace() || matches!(c, ',' | ')'))
             .unwrap_or(self.rest.len());
         let name = self.word(len);
         if !identifier(name) || name.len() > 1024 {
-            return Err("invalid node name in VALUE voltage".into());
+            return Err("invalid VALUE probe name".into());
         }
+        Ok(name)
+    }
+
+    fn voltage(&mut self) -> Res<Id> {
+        let name = self.probe_name()?;
         let id = if name == "0" { 0 } else { (self.node)(name)? };
         self.push(Term::Voltage(id))
     }
@@ -217,6 +230,15 @@ impl<'a, F: FnMut(&str) -> Res<usize>> Parser<'a, F> {
             .count();
         let name = self.word(len).to_ascii_lowercase();
         self.need("(")?;
+        if name == "i" {
+            let source = self.probe_name()?;
+            self.need(")")?;
+            if !source.starts_with(['v', 'V']) {
+                return Err("I(...) requires an independent voltage source".into());
+            }
+            let index = (self.source)(source)?;
+            return self.push(Term::Current(index));
+        }
         if name == "v" {
             let a = self.voltage()?;
             let v = if self.take(",") {
@@ -381,7 +403,7 @@ impl Expr {
     fn has_probe(&self, id: Id) -> bool {
         match self.terms[id] {
             Term::Literal(_) | Term::Voltage(0) => false,
-            Term::Voltage(_) => true,
+            Term::Voltage(_) | Term::Current(_) => true,
             Term::Neg(a) | Term::Abs(a) | Term::Exp(a) => self.has_probe(a),
             Term::Binary(_, a, b) => self.has_probe(a) || self.has_probe(b),
             Term::If(a, b, c) | Term::Limit(a, b, c) => {
@@ -390,12 +412,29 @@ impl Expr {
         }
     }
 
+    // Use the solver's own map: a voltage source index is not its MNA
+    // unknown number. A two-port, amplifier or internal node can move it.
+    pub(crate) fn bind<'a>(&'a self, branches: &'a [usize]) -> Bound<'a> {
+        Bound {
+            expr: self,
+            branches,
+        }
+    }
+}
+
+pub(crate) struct Bound<'a> {
+    expr: &'a Expr,
+    branches: &'a [usize],
+}
+
+impl Bound<'_> {
     // Linear interpolation is valid for differential probes and weighted
     // sums. Track *structural* constants, never infer them from a sample.
     fn affine(&self, id: Id, x: &[Complex64]) -> Option<(f64, bool)> {
-        match self.terms[id] {
+        match self.expr.terms[id] {
             Term::Literal(v) => Some((v, true)),
             Term::Voltage(i) => Some((x[i].re, i == 0)),
+            Term::Current(i) => Some((x[self.branches[i]].re, false)),
             Term::Neg(i) => self.affine(i, x).map(|(v, c)| (-v, c)),
             Term::Binary(op, i, j) => {
                 let (a, ca) = self.affine(i, x)?;
@@ -416,15 +455,16 @@ impl Expr {
     // Locate simple comparator boundaries without evaluating inactive IF
     // arms. Nested logic and nonlinear tests retain the adaptive LTE check.
     pub(crate) fn crossing(&self, x: &[Complex64], y: &[Complex64], affine: bool) -> Option<f64> {
-        let Term::If(test, _, _) = *self.terms.last()? else {
+        let Term::If(test, _, _) = *self.expr.terms.last()? else {
             return None;
         };
-        let Term::Binary(Op::Lt | Op::Gt | Op::Ge | Op::Le, l, r) = self.terms[test] else {
+        let Term::Binary(Op::Lt | Op::Gt | Op::Ge | Op::Le, l, r) = self.expr.terms[test] else {
             return None;
         };
         // The common threshold case needs no recursion.
-        let read = |k: usize, v: &[Complex64]| match self.terms[k] {
+        let read = |k: usize, v: &[Complex64]| match self.expr.terms[k] {
             Term::Voltage(i) => Some(v[i].re),
+            Term::Current(i) => Some(v[self.branches[i]].re),
             Term::Literal(f) => Some(f),
             _ if affine => self.affine(k, v).map(|z| z.0),
             _ => None,
@@ -441,10 +481,15 @@ impl Expr {
         Some(before / (before - after))
     }
     fn value(&self, k: Id, x: &[Complex64], v: &mut [f64]) -> Res<f64> {
-        let y = match self.terms[k] {
+        let y = match self.expr.terms[k] {
             Term::Literal(n) => n,
             Term::Voltage(0) => 0.,
             Term::Voltage(i) => x.get(i).ok_or("invalid VALUE voltage index")?.re,
+            Term::Current(i) => {
+                x.get(self.branches[i])
+                    .ok_or("invalid VALUE current index")?
+                    .re
+            }
             Term::Neg(i) => -self.value(i, x, v)?,
             Term::Exp(i) => self.value(i, x, v)?.exp(),
             Term::Abs(i) => self.value(i, x, v)?.abs(),
@@ -454,7 +499,7 @@ impl Expr {
             Term::Binary(Op::Sub, a, b) => {
                 let left = self.value(a, x, v)?;
                 let right = self.value(b, x, v)?;
-                match (self.terms[a], self.terms[b]) {
+                match (self.expr.terms[a], self.expr.terms[b]) {
                     (Term::Exp(i), Term::Literal(1.)) => v[i].exp_m1(),
                     (Term::Literal(1.), Term::Exp(i)) => -v[i].exp_m1(),
                     _ => left - right,
@@ -486,13 +531,13 @@ impl Expr {
         let mut v = [0.; MAX_TERMS];
         let mut adj = [0.; MAX_TERMS];
         let mut gradient = Vec::new();
-        let root = self.terms.len() - 1;
-        let (value, slope) = transfer(&self.table, self.value(root, x, &mut v)?);
+        let root = self.expr.terms.len() - 1;
+        let (value, slope) = transfer(&self.expr.table, self.value(root, x, &mut v)?);
         if !value.is_finite() {
             return Err("non-finite TABLE result".into());
         }
         adj[root] = slope;
-        for (i, &term) in self.terms.iter().enumerate().rev() {
+        for (i, &term) in self.expr.terms.iter().enumerate().rev() {
             let d: f64 = adj[i];
             if d == 0. {
                 continue;
@@ -503,6 +548,7 @@ impl Expr {
             match term {
                 Term::Literal(_) | Term::Voltage(0) => {}
                 Term::Voltage(node) => gradient.push((node, d)),
+                Term::Current(i) => gradient.push((self.branches[i], d)),
                 Term::Neg(k) => adj[k] = -d,
                 Term::Exp(k) => adj[k] = d * v[i],
                 Term::Abs(k) => adj[k] = if v[k] == 0. { 0. } else { d * v[k].signum() },
@@ -527,14 +573,14 @@ impl Expr {
                     }
                     Pow => {
                         let (base, exponent) = (v[a], v[b]);
-                        if base > 0. && self.has_probe(b) {
+                        if base > 0. && self.expr.has_probe(b) {
                             adj[b] = d * (v[i] * base.ln());
-                        } else if base < 0. && self.has_probe(b) {
+                        } else if base < 0. && self.expr.has_probe(b) {
                             return Err("negative VALUE base requires a fixed exponent".into());
                         }
                         // Never form 0 * 0**-1 or log(0). At zero the
                         // constant and linear cases have slopes 0 and 1.
-                        adj[a] = if exponent == 0. || !self.has_probe(a) {
+                        adj[a] = if exponent == 0. || !self.expr.has_probe(a) {
                             0.
                         } else if base == 0. {
                             if exponent < 1. {
@@ -555,7 +601,7 @@ impl Expr {
                 },
             }
         }
-        // Different probe occurrences may name the same circuit node.
+        // Repeated voltage/current probes may refer to the same MNA unknown.
         gradient.sort_unstable_by_key(|&(node, _)| node);
         let mut j = 0;
         for i in 0..gradient.len() {
@@ -580,11 +626,19 @@ mod tests {
     use super::*;
 
     fn expression(raw: &str) -> Res<Expr> {
-        parse(raw, false, |s| match s {
-            "x" => Ok(1),
-            "y" => Ok(2),
-            _ => Err("unknown probe".into()),
-        })
+        parse(
+            raw,
+            false,
+            |s| match s {
+                "x" => Ok(1),
+                "y" => Ok(2),
+                _ => Err("unknown probe".into()),
+            },
+            |s| match s {
+                "Vsense" => Ok(0),
+                _ => Err("unknown sensing voltage source".into()),
+            },
+        )
     }
     fn point(x: f64, y: f64) -> [Complex64; 3] {
         [Complex64::from(99.), Complex64::from(x), Complex64::from(y)]
@@ -594,6 +648,7 @@ mod tests {
     fn small_exponential_differences_preserve_the_signal_and_derivative() {
         for (text, sign) in [("{EXP(V(x))-1}", 1.), ("{1-EXP(V(x))}", -1.)] {
             let e = expression(text).unwrap();
+            let e = e.bind(&[]);
             for v in [1e-20_f64, -1e-20, 0.125] {
                 let (value, gradient) = e.eval(&point(v, 0.)).unwrap();
                 assert_eq!(value, sign * v.exp_m1());
@@ -608,6 +663,7 @@ mod tests {
             "{IF(V(x)>0, (V(x,y)*V(y,x)-V(x))/(V(x)+3),-V(x)*V(y))+LIMIT(V(y),-V(x),V(x))}",
         )
         .unwrap();
+        let e = e.bind(&[]);
         for (x, y) in [(1.5, 0.5), (3., 4.), (-1., 2.), (-2.5, -4.), (1., -2.)] {
             let bias = point(x, y);
             let (_, grad) = e.eval(&bias).unwrap();
@@ -627,10 +683,39 @@ mod tests {
     }
 
     #[test]
+    fn current_probe_derivatives_and_gear_crossings_use_branch_slots() {
+        // Element zero is a voltage source. Its unknown is slot two,
+        // independent of node one and of the (ignored) ground slot.
+        let expr = expression("{I(Vsense)**2 - I(Vsense)*V(x) + 2**I(Vsense)}").unwrap();
+        let bound = expr.bind(&[2]);
+        let bias = point(2., -0.5);
+        let (_, gradient) = bound.eval(&bias).unwrap();
+        assert_eq!(gradient.len(), 2);
+        for (slot, derivative) in gradient {
+            let mut hi = bias;
+            let mut lo = bias;
+            hi[slot].re += 1e-6;
+            lo[slot].re -= 1e-6;
+            let diff = (bound.eval(&hi).unwrap().0 - bound.eval(&lo).unwrap().0) / 2e-6;
+            assert!((diff - derivative).abs() < 1e-8);
+        }
+        for (test, affine) in [("I(Vsense)>0.5", false), ("2*I(Vsense)>V(x)", true)] {
+            let expr = expression(&format!("{{IF({test},1,0)}}")).unwrap();
+            let crossing = expr
+                .bind(&[2])
+                .crossing(&point(1., 0.), &point(1., 2.), affine);
+            assert_eq!(crossing, Some(0.25));
+        }
+    }
+
+    #[test]
     fn power_preserves_representable_slope_even_when_value_underflows() {
         let square = expression("{V(x)**2}").unwrap();
         for x in [1e-200, -1e-200] {
-            assert_eq!(square.eval(&point(x, 0.)).unwrap(), (0., vec![(1, 2. * x)]));
+            assert_eq!(
+                square.bind(&[]).eval(&point(x, 0.)).unwrap(),
+                (0., vec![(1, 2. * x)])
+            );
         }
     }
 
@@ -650,7 +735,7 @@ mod tests {
             ("{IF(1,IF(0,1/0,10-4-2),1/0)}", 4.),
         ] {
             assert_eq!(
-                expression(s).unwrap().eval(&bias).unwrap(),
+                expression(s).unwrap().bind(&[]).eval(&bias).unwrap(),
                 (v, vec![]),
                 "{s}"
             );
@@ -667,7 +752,11 @@ mod tests {
             ("{LIMIT(V(y),2,-5)}", vec![]),
             ("{IF(V(x)>V(y),V(x),V(y))}", vec![(2, 1.)]),
         ] {
-            assert_eq!(expression(s).unwrap().eval(&bias).unwrap(), (2., g), "{s}");
+            assert_eq!(
+                expression(s).unwrap().bind(&[]).eval(&bias).unwrap(),
+                (2., g),
+                "{s}"
+            );
         }
     }
 
@@ -693,17 +782,19 @@ mod tests {
         assert!(expression(&format!("{{{}1}}", "1+".repeat(128))).is_err());
         assert!(expression(&format!("{{1{}}}", " ".repeat(MAX_BYTES))).is_err());
         let bounded = expression(&format!("{{{}1}}", "1+".repeat(127))).unwrap();
-        assert_eq!(bounded.eval(&[]).unwrap(), (128., vec![]));
-        assert!(expression("{V(x)}").unwrap().eval(&[]).is_err());
+        assert_eq!(bounded.bind(&[]).eval(&[]).unwrap(), (128., vec![]));
+        assert!(expression("{V(x)}").unwrap().bind(&[]).eval(&[]).is_err());
         assert!(
             expression("{V(x)}")
                 .unwrap()
+                .bind(&[])
                 .eval(&point(f64::NAN, 1.))
                 .is_err()
         );
         assert!(
             expression("{V(x)*1e308+V(x)*1e308}")
                 .unwrap()
+                .bind(&[])
                 .eval(&point(0., 0.))
                 .is_err()
         );

@@ -108,18 +108,41 @@ impl Mos {
 }
 
 impl Bipolar {
-    // Gummel-Poon normalized base charge at infinite Early voltage.
-    // Derivatives use forward-positive BE and BC coordinates.
-    pub(super) fn base_factor(self, f: f64, gf: f64, r: f64, gr: f64) -> Result<[f64; 3], String> {
+    pub(super) fn variable_base_charge(self) -> bool {
+        self.ikf > 0. || self.ikr > 0. || self.vaf > 0. || self.var > 0.
+    }
+
+    // Gummel-Poon normalized base charge and derivatives in forward-positive
+    // BE and BC coordinates. The forward Early voltage acts through BC.
+    pub(super) fn base_factor(
+        self,
+        be: f64,
+        bc: f64,
+        (f, gf): (f64, f64),
+        (r, gr): (f64, f64),
+    ) -> Result<[f64; 3], String> {
+        if !self.variable_base_charge() {
+            return Ok([1., 0., 0.]);
+        }
         let inv = |k: f64| if k == 0. { 0. } else { k.recip() };
         let (af, ar) = (inv(self.ikf), inv(self.ikr));
         let root = (1. + 4. * (f * af + r * ar)).sqrt();
         if !root.is_finite() || root <= 0. {
             return Err("BJT high injection outside base-charge domain".into());
         }
-        let factor = [0.5 * (1. + root), gf / root * af, gr / root * ar];
+        let (vf, vr) = (inv(self.vaf), inv(self.var));
+        let early = 1. - bc * vf - be * vr;
+        if !early.is_finite() || early <= 0. {
+            return Err("BJT Early voltage outside base-charge domain".into());
+        }
+        let qb = 0.5 * (1. + root) / early;
+        let factor = [
+            qb,
+            (gf / root * af + qb * vr) / early,
+            (gr / root * ar + qb * vf) / early,
+        ];
         if !factor.iter().all(|x| x.is_finite()) {
-            return Err("BJT high injection derivative out of range".into());
+            return Err("BJT base charge or derivative out of range".into());
         }
         Ok(factor)
     }
@@ -127,13 +150,11 @@ impl Bipolar {
     fn flows(self, c: usize, b: usize, e: usize, x: &[C]) -> Result<(Flow, Flow), String> {
         let be = Drop(b, e);
         let bc = Drop(b, c);
-        let (f, gf) = self.forward.current_and_slope(self.sign * be.v(x).re)?;
-        let (r, gr) = self.reverse.current_and_slope(self.sign * bc.v(x).re)?;
-        let [q, qf, qr] = if self.ikf == 0. && self.ikr == 0. {
-            [1., 0., 0.]
-        } else {
-            self.base_factor(f, gf, r, gr)?
-        };
+        let vbe = self.sign * be.v(x).re;
+        let vbc = self.sign * bc.v(x).re;
+        let (f, gf) = self.forward.current_and_slope(vbe)?;
+        let (r, gr) = self.reverse.current_and_slope(vbc)?;
+        let [q, qf, qr] = self.base_factor(vbe, vbc, (f, gf), (r, gr))?;
         let transport = (f - r) / q;
         let collector = Flow {
             port: Drop(c, e),

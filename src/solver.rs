@@ -502,6 +502,7 @@ impl<'a> Solver<'a> {
                 Kind::T { .. } => continue,
                 Kind::Behavior { voltage, expr } => {
                     let (value, gradient) = expr
+                        .bind(&self.branches)
                         .eval(guess)
                         .map_err(|s| format!("line {} ({}): {s}", e.line, e.name))?;
                     let bias = if matches!(mode, Mode::Ac(..)) {
@@ -818,6 +819,7 @@ impl<'a> Solver<'a> {
                     let Kind::Behavior { expr, voltage } = &e.kind else {
                         unreachable!()
                     };
+                    let expr = expr.bind(&self.branches);
                     let (value, grad) = expr.eval(&x)?;
                     let actual = expr.eval(&next)?.0;
                     let estimated = value
@@ -869,6 +871,7 @@ impl<'a> Solver<'a> {
                         let Kind::Behavior { expr, .. } = &e.kind else {
                             return None;
                         };
+                        let expr = expr.bind(&self.branches);
                         let (v, g) = expr.eval(&x).ok()?;
                         let diff = expr.eval(&next).ok()?.0
                             - v
@@ -916,12 +919,15 @@ impl<'a> Solver<'a> {
                     Kind::Behavior {
                         voltage: false,
                         expr,
-                    } => match mode {
-                        Mode::Ac(_, bias) => {
-                            expr.eval(bias)?.1.into_iter().map(|(i, g)| x[i] * g).sum()
+                    } => {
+                        let expr = expr.bind(&self.branches);
+                        match mode {
+                            Mode::Ac(_, bias) => {
+                                expr.eval(bias)?.1.into_iter().map(|(i, g)| x[i] * g).sum()
+                            }
+                            _ => C::from(expr.eval(x)?.0),
                         }
-                        _ => C::from(expr.eval(x)?.0),
-                    },
+                    }
                     Kind::I(s) => mode.source(&e.name, s),
                     Kind::CurrentControlled {
                         voltage: false,

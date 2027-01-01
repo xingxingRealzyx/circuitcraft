@@ -218,6 +218,8 @@ pub(crate) struct Bipolar {
     pub br: f64,
     pub ikf: f64, // high-injection knees in A, 0 disables that direction
     pub ikr: f64,
+    pub vaf: f64, // Early voltages in V, 0 denotes infinite Early voltage
+    pub var: f64,
 }
 
 #[derive(Debug, Clone, Copy)]

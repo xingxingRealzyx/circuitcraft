@@ -52,7 +52,7 @@ impl<'a> Charge<'a> {
                 add("j", p, n, n, Law::Junction(d, 1.), true);
             }
             Kind::Q { base, model } => {
-                if model.forward.junction.transit > 0. && (model.ikf > 0. || model.ikr > 0.) {
+                if model.forward.junction.transit > 0. && model.variable_base_charge() {
                     add("be", *base, n, p, Law::Base(model), false);
                 } else if model.forward.junction.enabled() {
                     add(
@@ -128,7 +128,7 @@ impl<'a> Charge<'a> {
                 let bc = m.sign * (x[self.p].re - x[self.control].re);
                 let (f, gf) = m.forward.current_and_slope(be)?;
                 let (r, gr) = m.reverse.current_and_slope(bc)?;
-                let [qb, qf, qr] = m.base_factor(f, gf, r, gr)?;
+                let [qb, qf, qr] = m.base_factor(be, bc, (f, gf), (r, gr))?;
                 let mut depletion = m.forward.junction;
                 let tf = depletion.transit;
                 depletion.transit = 0.;

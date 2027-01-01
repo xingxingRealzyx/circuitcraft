@@ -60,7 +60,7 @@ Ic = (f − r)/qb − r/BR       Ib = f/BF + r/BR
 Qbe,diff = TF f/qb           Qbc,diff = TR r
 ```
 
-基区储荷对两端偏压都有依赖，交流导数和瞬态迭代均保留交叉项。两结原有耗尽电荷另计。若参数与偏置使根号内非正，求解会报错。这里采用简化的 Gummel–Poon 高注入项，参数和基区电荷可对照 [ngspice 手册](https://ngspice.sourceforge.io/docs/ngspice-46-manual.pdf#page=143)及其 [BJT 实现](https://github.com/ngspice/ngspice/blob/master/src/spicelib/devices/bjt/bjtload.c#L562-L706)。未计 Early 效应、偏压相关渡越时间、准饱和及自热。
+基区储荷对两端偏压都有依赖，交流导数和瞬态迭代均保留交叉项。两结原有耗尽电荷另计。若参数与偏置使根号内非正，求解会报错。这里采用简化的 Gummel–Poon 高注入项，参数和基区电荷可对照 [ngspice 手册](https://ngspice.sourceforge.io/docs/ngspice-46-manual.pdf#page=143)及其 [BJT 实现](https://github.com/ngspice/ngspice/blob/master/src/spicelib/devices/bjt/bjtload.c#L562-L706)。以上两例关闭了 [Early 效应](bjt-early.md)。模型未计偏压相关渡越时间、准饱和及自热。
 
 ## 对照与适用边界
 
@@ -70,7 +70,7 @@ python3 -B tools/check_semiconductor.py --matrix auto --ngspice ngspice
 python3 -B tools/check_semiconductor.py --matrix sparse --ngspice ngspice
 ```
 
-[解析测试](../tests/semiconductor_p2.rs)检查两种极性、温度、沟道换向、交流导数、电荷守恒、体二极管面积与两种瞬态积分器。[外部对照脚本](../tools/check_semiconductor.py)只运行哈希匹配的四份示例，输出参考网表哈希、各信号误差与通过状态。ngspice 47 的瞬态参考最大步长为 2 ps。自动选择的稠密后端和显式稀疏后端各完成 26 项、7,826 个采样值的比较。
+[解析测试](../tests/semiconductor_p2.rs)检查两种极性、温度、沟道换向、交流导数、电荷守恒、体二极管面积与两种瞬态积分器。[外部对照脚本](../tools/check_semiconductor.py)仅运行哈希匹配的固定示例，输出参考网表哈希、各信号误差与通过状态。下表单列本页四例，新增的两例见 [Early 效应对照](bjt-early.md)。ngspice 47 的瞬态参考最大步长为 2 ps。自动选择的稠密后端和显式稀疏后端各在本页四例中完成 26 项、7,826 个采样值的比较。
 
 | 算例 | ngspice 参考 | 最大电压绝对差 | 最大电流绝对差 |
 |---|---|---:|---:|
