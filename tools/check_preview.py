@@ -124,7 +124,7 @@ def invoke(cli, cwd, args, data=b"", reject=False, with_digest=False):
         message = record(p.stderr).get("error")
         require(isinstance(message, str) and message.strip(), "missing CLI diagnostic")
         return message
-    violation = args[0] == "verify" and p.returncode == 2
+    violation = args[0] in ("verify", "calibrate") and p.returncode == 2
     require((p.returncode == 0 or violation) and not p.stderr, f"{args[0]} failed or wrote a diagnostic")
     require(0 < len(p.stdout) <= (65535 if short else 96 * 2**20), "invalid response size")
     require(len(p.stdout.splitlines()) == 1, "expected one stdout record")
@@ -133,6 +133,8 @@ def invoke(cli, cwd, args, data=b"", reject=False, with_digest=False):
     result = record(p.stdout)
     if args[0] == "verify":
         require(violation == (result["status"] == "fail"), "inconsistent verification exit code")
+    if args[0] == "calibrate":
+        require(violation == (result["status"] != "pass"), "inconsistent calibration exit code")
     if with_digest:
         return result, sha256(p.stdout.rstrip(b"\r\n")).hexdigest()
     return result
@@ -845,6 +847,150 @@ def analog_checks(name, result):
     return dict(fast_3p1us_v=volts["sampled"][310], slow_3p1us_v=volts["lag"][310])
 
 
+# Reference parameters are independent of the fitted values in the CLI report.
+# Analysis, physical component, unit, axis, nominal, known truth, points per set.
+CALIBRATION_CASES = {
+    "dc-divider": ("dc", "R2", "ohm", "V", 10e3, 12e3, 5),
+    "ac-inductor": ("ac", "L1", "H", "Hz", 1e-3, 2e-3, 5),
+    "rc-step": ("tran", "C1", "F", "s", 1e-6, 1.2e-6, 6),
+}
+CALIBRATION_FORMAT = "circuitcraft.calibration/1"
+
+
+def _calibration_voltage(mode, at, component):
+    if mode == "dc":
+        return at * component / (10e3 + component)
+    if mode == "ac":
+        return 10 / math.hypot(10, math.tau * at * component)
+    # All RC observations start at or after the 100 us ramp.
+    tau, rise = 1e3 * component, 100e-6
+    require(at >= rise, "unexpected RC observation before the ramp ends")
+    return 3.3 + (_rc_ramp(0., 0., 3.3, rise, tau) - 3.3) * math.exp((rise-at)/tau)
+
+
+def _calibration_set(dataset, actual, mode, nominal, truth, fitted, n, tolerance, degraded):
+    source, points = dataset["source"], dataset["points"]
+    require(source["kind"] == "synthetic" and "instrument" not in source and
+            isinstance(source["id"], str) and source["id"] and actual["source"] == source and
+            len(points) == len(actual["residuals"]) == n, "calibration provenance or point count")
+    axis([p["at"] for p in points])
+    # The negative example agrees only with the original component.
+    passing = "baseline" if degraded else "calibrated"
+    errors = {"baseline": [], "calibrated": []}
+    for point, row in zip(points, actual["residuals"]):
+        x, y, u = (point[k] for k in ("at", "value", "uncertainty"))
+        require(all(numeric(v) and numeric(row[k]) and v == row[k] for k, v in point.items())
+                and math.isclose(u, 2e-5 if mode == "ac" else 5e-5, rel_tol=1e-12) and
+                math.isclose(y, _calibration_voltage(mode, x, nominal if degraded else truth),
+                             rel_tol=1e-10, abs_tol=1e-12), "calibration observation or units")
+        band = tolerance["absolute"] + tolerance["relative"] * abs(y)
+        require(all(numeric(row[k]) for k in ("baseline", "prediction", "residual", "allowed"))
+                and math.isclose(row["allowed"], band) and
+                math.isclose(row["residual"], row["prediction"]-y, abs_tol=1e-13) and
+                row["status"] == ("out_of_spec" if degraded else "pass"),
+                "calibration residual or status")
+        for phase, field, value in (("baseline", "baseline", nominal), ("calibrated", "prediction", fitted)):
+            error = abs(row[field]-y)
+            require(math.isclose(row[field], _calibration_voltage(mode, x, value),
+                                 abs_tol=1e-6 if mode == "tran" else 1e-10)
+                    and (error + u <= band if phase == passing else error > band + u),
+                    "calibration prediction or tolerance")
+            errors[phase].append(error)
+    for phase, values in errors.items():
+        metrics = actual[phase]
+        passed = n if phase == passing else 0
+        counts = dict(points=n, passed=passed, failed=n-passed, uncertain=0)
+        require(all(type(metrics[k]) is int and metrics[k] == v for k, v in counts.items()) and
+                numeric(metrics["rmse"]) and math.isclose(metrics["rmse"], math.hypot(*values)/math.sqrt(n),
+                                                          abs_tol=1e-14), "calibration error statistics")
+
+
+def _calibrate(cli, cwd, version, case, data, regression=False):
+    mode, reference, unit, xunit, nominal, truth, n = CALIBRATION_CASES[case]
+    req = record(data)
+    require(all(req[r]["source"]["kind"] == "synthetic" for r in ("fit", "validation")),
+            "preview requires synthetic calibration data")
+    result = invoke(cli, cwd, ["calibrate", "--matrix", "auto", "-"], data)
+    digest = sha256(data).hexdigest()
+    status = "validation_regression" if regression else "pass"
+    require(result["format"] == CALIBRATION_FORMAT and result["version"] == version and
+            result["input_sha256"] == digest and result["analysis"] == mode and
+            result["netlist_sha256"] == sha256(req["netlist"].encode()).hexdigest() and
+            result["matrix"] == dict(unknowns=4 if mode == "dc" else 5, backend="dense") and
+            result["source_kind"] == "synthetic" and result["hardware_verified"] is False and
+            result["status"] == status and result["validation_degraded"] is regression and
+            result["identifiable"] is True and result["at_bound"] is False, "calibration metadata or status")
+    estimate = result["parameter"]
+    fitted = estimate["fitted"]
+    expected_tolerance = dict(absolute=1e-4 if mode == "ac" else 2e-4, relative=.001)
+    require(estimate["reference"] == reference and estimate["unit"] == unit and estimate["nominal"] == nominal
+            and all(estimate[k] == v for k, v in req["parameter"].items())
+            and numeric(fitted) and math.isclose(fitted, truth, rel_tol=1e-5)
+            and req["probe"] == result["probe"] == dict(kind="voltage", target="out", unit="V", axis_unit=xunit)
+            and req["tolerance"] == result["tolerance"] == expected_tolerance,
+            "calibration parameter, units or tolerance")
+    require(req["fit"]["source"]["id"] != req["validation"]["source"]["id"] and
+            len({p["at"] for role in ("fit", "validation") for p in req[role]["points"]}) == 2*n,
+            "overlapping calibration observations")
+    for role in ("fit", "validation"):
+        _calibration_set(req[role], result[role], mode, nominal, truth, fitted, n, req["tolerance"],
+                         regression and role == "validation")
+    validation = result["validation"]["calibrated"]
+    return dict(status=status, source_kind=result["source_kind"], hardware_verified=False, input_sha256=digest,
+                parameter=reference, fitted=fitted, unit=unit, validation_rmse=validation["rmse"],
+                validation_failed=validation["failed"])
+
+
+def calibration_checks(root, cli, cwd, doc):
+    # Older previews can have the command but no bundled calibration data.
+    if "calibrate" not in doc["commands"] or not (root / "calibration").exists():
+        return {}
+    require(doc["commands"]["calibrate"] == CALIBRATION_FORMAT and
+            doc["limits"]["calibration_bytes"] == LIMITS["request_bytes"], "incompatible calibration protocol")
+    files = {}
+    names = [case + ".json" for case in CALIBRATION_CASES]
+    for name in names + ["rc-template.json", "rc-fit.csv", "rc-validation.csv"]:
+        path = member(root, Path("calibration") / name)
+        require(0 < path.stat().st_size <= LIMITS["request_bytes"], "invalid calibration input size")
+        files[name] = path
+    version = doc["version"]
+    cases = {case: _calibrate(cli, cwd, version, case, files[case+".json"].read_bytes())
+             for case in CALIBRATION_CASES}
+
+    # Exercise the shipped converter, including units, source IDs and byte hashes.
+    output = Path(cwd) / "rc-import.json"
+    csv = subprocess.run([sys.executable, "-B", member(root, "calibration_csv.py"),
+                          "--template", files["rc-template.json"], "--fit", files["rc-fit.csv"],
+                          "--validation", files["rc-validation.csv"], "--kind", "synthetic", "--out", output],
+                         cwd=cwd, capture_output=True, timeout=15)
+    require(csv.returncode == 0 and not csv.stdout and not csv.stderr and output.is_file()
+            and output.stat().st_size <= LIMITS["request_bytes"], "calibration CSV conversion failed")
+    converted = output.read_bytes()
+    request, original = record(converted), record(files["rc-step.json"].read_bytes())
+    require(all(request[k] == original[k] for k in ("parameter", "netlist", "probe", "tolerance")),
+            "calibration CSV template mismatch")
+    for role in ("fit", "validation"):
+        path = files["rc-"+role+".csv"]
+        require(request[role]["source"] == dict(kind="synthetic", id=path.stem,
+                artifact_sha256=sha256(path.read_bytes()).hexdigest()) and
+                all(numeric(p[k]) and math.isclose(p[k], q[k], rel_tol=1e-12)
+                    for p, q in zip(request[role]["points"], original[role]["points"]) for k in q),
+                "calibration CSV provenance or scaling")
+    cases["rc-csv"] = _calibrate(cli, cwd, version, "rc-step", converted)
+
+    # Change only the held-out points to the 10 kOhm nominal response. The
+    # fitted resistance must stay fixed while the validation verdict reverses.
+    bad = record(files["dc-divider.json"].read_bytes())
+    bad["validation"]["source"]["id"] = "nominal-holdout"
+    for p in bad["validation"]["points"]:
+        p["value"] = p["at"]/2
+    negative = _calibrate(cli, cwd, version, "dc-divider", json.dumps(bad, allow_nan=False).encode(),
+                          regression=True)
+    require(negative["fitted"] == cases["dc-divider"]["fitted"], "validation data changed calibration")
+    cases["validation_regression"] = negative
+    return cases
+
+
 def solver_crosscheck(cli, cwd, version):
     # A small, independently solvable circuit crosses the auto threshold.
     # Recheck both explicit backends on the small deck without rerunning
@@ -885,6 +1031,7 @@ def check(root):
         if verify:
             require(doc["commands"]["verify"] == "circuitcraft.verification/1",
                     "incompatible verification protocol")
+        calibration = calibration_checks(root.resolve(), cli, tmp, doc)
         solver_crosscheck(cli, tmp, version)
         rejected = ["dense-limit"]
         for label, args, data, detail in [
@@ -908,6 +1055,7 @@ def check(root):
                     solver_sha256=sha256(cli.read_bytes()).hexdigest(), probe=PROBES,
                     rejected=rejected, examples=rows, passed=len(rows),
                     verification_supported=verify,
+                    calibration_supported=bool(calibration), calibration=calibration,
                     out_of_spec=[r["name"] for r in rows if r.get("analysis_status") == "out_of_spec"],
                     studies_with_failed_runs=[r["name"] for r in rows
                                               if r["measurements"].get("failed_runs")])

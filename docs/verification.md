@@ -57,3 +57,9 @@ python3 -B tools/compare_ngspice.py --circuitcraft target/release/circuitcraft -
 python3 -B tools/compare_noise.py --circuitcraft target/release/circuitcraft --ngspice "$NGSPICE"
 python3 -B tools/verify_signal_chain.py --bin target/release/circuitcraft --ngspice "$NGSPICE" --matrix auto
 ```
+
+## 开关与行为源
+
+直流和瞬态检查从已导出的节点电压和支路电流重建开关电阻及 E/G 输出。平滑开关按两个阈值间的三次权重插值对数电阻，开关控制极性允许反向。行为源按网表表达式访问实际探针，IF 只读取选中分支。标量运算和 TABLE 的语义与解析器共用，不使用求解器的牛顿迭代向量、支路槽位或导数。该检查能发现输出与方程不一致的问题，共用的解析错误还需独立参考或解析解复核。交流小信号缺少偏置，私有探针不可见时也会保留缺项。
+
+主解和交叉后端各有 200 万次 TR-BDF2 试步。加密轨迹对每个输出区间二分，误差要求再加严八倍，共有 400 万次试步。失败重试计入额度，切换到另一段瞬态不会重置额度。参数研究和校准仍各自共享 400 万次试步。工作台的核验可以单独取消。

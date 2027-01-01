@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 from check_preview import invoke, verification_summary
+from check_closed_loop import audit_solution
 
 
 def evidence():
@@ -31,6 +32,38 @@ def evidence():
 
 
 class Verification(unittest.TestCase):
+    def test_closed_loop_needs_both_interval_checks_and_a_matching_solution(self):
+        doc, solution = evidence()
+        with self.assertRaises(ValueError):
+            audit_solution(solution, "b"*64, doc, 0)
+        rows = doc["analyses"][0]["checks"]
+        rows.append(dict(rows[3], id="refined_flux"))
+        solution["analyses"][0]["currents_a"].update(C2=[0., 0.], Cint=[0., 0.], L1=[0., 0.])
+        for row in rows:
+            if row["id"] in {"backend_current", "refinement_current"}:
+                row["checked"] = 10
+        rows[1]["checked"] = 7
+        doc["checked"] = 36
+        # Correct total, but two missing capacitor intervals attributed to voltage laws.
+        with self.assertRaisesRegex(ValueError, "wrong interval count"):
+            audit_solution(solution, "b"*64, doc, 0)
+        rows[1]["checked"] -= 2
+        rows[3]["checked"] += 2
+        self.assertEqual(audit_solution(solution, "b"*64, doc, 0), "PASS")
+        with self.assertRaises(ValueError):
+            audit_solution(solution, "x"*64, doc, 0)
+        rows[-1].update(status="not_checked", skipped=1, checked=0, worst=None,
+                        reasons={"insufficient quadrature resolution": 1})
+        doc["analyses"][0]["status"] = "partial"
+        doc.update(checked=35, skipped=1, status="partial")
+        self.assertEqual(audit_solution(solution, "b"*64, doc, 0), "HOLD")
+        rows[0].update(status="fail", violations=1)
+        doc.update(violations=1, status="fail")
+        doc["analyses"][0]["status"] = "fail"
+        with self.assertRaises(ValueError):
+            audit_solution(solution, "b"*64, doc, 0)
+        self.assertEqual(audit_solution(solution, "b"*64, doc, 2), "FAIL")
+
     def test_hash_is_of_wire_bytes_before_any_reformatting(self):
         wire = b'{"value":1e-7}'
         with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 0, wire+b"\r\n", b"")):

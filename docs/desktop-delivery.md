@@ -16,7 +16,7 @@ PCBCraft 侧还检查预检与求解是否使用相同二进制，显示来源�
 
 ```sh
 bash app/build.sh
-python3 -B release/preview.py --platform macos-arm64 --version 0.6.0-preview.4 --output target/preview
+python3 -B release/preview.py --platform macos-arm64 --version 0.6.0-preview.9 --output target/preview
 python3 -B tests/desktop/run.py --out "$PWD/target/native-shots"
 node --test tests/desktop/plots.cjs
 ```
@@ -33,8 +33,8 @@ cargo build --release --locked
 $env:CRAFT_SOLVER_TEST = "$PWD\target\release\circuitcraft.exe"
 cargo test --manifest-path app/windows/Cargo.toml --locked
 cargo build --release --locked --manifest-path app/windows/Cargo.toml
-python -B release/preview.py --platform windows-x86_64 --version 0.6.0-preview.4 --output target/preview
-$env:CIRCUITCRAFT_TEST_PREVIEW = "$PWD\target\preview\CircuitCraft-0.6.0-preview.4-windows-x86_64"
+python -B release/preview.py --platform windows-x86_64 --version 0.6.0-preview.9 --output target/preview
+$env:CIRCUITCRAFT_TEST_PREVIEW = "$PWD\target\preview\CircuitCraft-0.6.0-preview.9-windows-x86_64"
 python -B -m unittest discover -s tests -p 'test*preview.py' -v
 ```
 
@@ -44,8 +44,8 @@ python -B -m unittest discover -s tests -p 'test*preview.py' -v
 
 ## 验收
 
-1. 从可信来源核对 ZIP 的 SHA-256。解压后按[离线检查](preview-checks.md)运行 16 个示例、双后端解析对照和错误拒绝测试。计算成功与工况合规分别记录。
+1. 从可信来源核对 ZIP 的 SHA-256。运行[解压包回归](qualification.md)核对清单、校准正反例、两套求解后端和信号链。解压后按[离线检查](preview-checks.md)运行 16 个示例、双后端解析对照和错误拒绝测试。计算成功与工况合规分别记录。
 2. 按[版本切换与回退](preview-install.md)在空目录验证安装。通过 `CIRCUITCRAFT_TEST_PREVIEW` 提供受信任的包目录后，`tests/test_manage_preview.py` 会构造前一版的包标识，验证切换、回退和损坏包拒绝。这项自动化演练复用同一程序。实际跨版本迁移仍需两个独立构建。
 3. macOS 继续执行[原生宿主压力测试](stress.md)。另在 PCBCraft 中用交流电压、电流及取消分别检查回跳，并核对两侧选区。
 4. 用 [ESP32-P4-C6-UNO](board-regression.md)复查电路与工程归档，保留未覆盖、证据失效及指标未通过的记录。
-5. [原生验证工作流](../.github/workflows/desktop-preview.yml)支持按需执行和相关 PR 检查。两个平台独立构建、解压和回退，不上传安装包。
+5. [原生验证工作流](../.github/workflows/desktop-preview.yml)支持按需执行和相关 PR 检查。两个平台独立构建、解压和回退，执行[波形、网表及内测回归](qualification.md)，不上传安装包。

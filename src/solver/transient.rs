@@ -9,7 +9,11 @@ use std::sync::{
 const REL_TOL: f64 = 1e-9;
 const VOLT_TOL: f64 = 1e-10;
 const AMP_TOL: f64 = 1e-13;
-const MAX_TRIALS: usize = 1_000_000;
+const MAX_TRIALS: usize = 2_000_000;
+const STUDY_TRIALS: usize = 4_000_000;
+// Feedback integrates tiny per-edge state errors across many cycles.
+// Spend the tighter local tolerance only within continuous switch bands.
+const SWITCH_ERROR_MULTIPLIER: f64 = 32.;
 
 pub(crate) struct StepControl {
     suggested: f64,
@@ -27,8 +31,8 @@ impl StepControl {
     // budget is shared by nominal and all variants, including rejected steps.
     pub fn for_study(parallel: bool) -> Self {
         Self {
-            remaining: 4 * MAX_TRIALS,
-            shared: parallel.then(|| Arc::new(AtomicUsize::new(4 * MAX_TRIALS))),
+            remaining: STUDY_TRIALS,
+            shared: parallel.then(|| Arc::new(AtomicUsize::new(STUDY_TRIALS))),
             ..Self::new()
         }
     }
@@ -57,6 +61,9 @@ impl StepControl {
 
     pub(crate) fn verification() -> Self {
         Self {
+            // Every output interval is bisected before adaptive subdivision.
+            // Preserve the normal trial allowance per half, including retries.
+            remaining: 2 * MAX_TRIALS,
             error_multiplier: 8.,
             ..Self::new()
         }
@@ -224,6 +231,34 @@ impl Solver<'_> {
         Ok(worst)
     }
 
+    // Both implicit trials can sample only the plateaus of a smooth switch.
+    // A small state error then says nothing about the area under the edge.
+    // Bound motion through each transition on *both* accepted half-steps.
+    fn switch_step(&self, start: &[C], mid: &[C], end: &[C]) -> (bool, bool) {
+        let mut unresolved = false;
+        let mut transitioning = false;
+        for e in &self.nonlinear {
+            let Kind::S { plus, minus, model } = e.kind else {
+                continue;
+            };
+            let lo = model.on.min(model.off);
+            let hi = model.on.max(model.off);
+            if hi == lo || model.ron == model.roff {
+                continue;
+            }
+            let gate = |x: &[C]| x[plus].re - x[minus].re;
+            let crosses =
+                |a: f64, b: f64| a.min(b) < hi && a.max(b) > lo && (a - b).abs() > (hi - lo) / 8.;
+            let (a, b, c) = (gate(start), gate(mid), gate(end));
+            unresolved |= crosses(a, b) || crosses(b, c);
+            // Extra accuracy for continuously varying control in the band.
+            // A discontinuous jump across the entire band is not smooth.
+            let (low, high) = (a.min(b).min(c), a.max(b).max(c));
+            transitioning |= low < hi && high > lo && high - low <= hi - lo;
+        }
+        (unresolved, transitioning)
+    }
+
     /// Shared trajectory for full reports, probe captures and spectra.
     pub(crate) fn transient(
         &self,
@@ -363,11 +398,26 @@ impl Solver<'_> {
                     .iter()
                     .any(|q| q.switched(&state, &mid, 0.) || q.switched(&mid, &fine, 0.));
             let estimate = self.state_error(&coarse, &fine, dt, smooth)?;
-            let error = estimate.0 * control.error_multiplier;
-            diagnostic = (error > 1.).then_some(estimate);
+            let (unresolved, transitioning) = self.switch_step(&state, &mid, &fine);
+            let error = estimate.0
+                * control.error_multiplier
+                * if transitioning {
+                    SWITCH_ERROR_MULTIPLIER
+                } else {
+                    1.
+                };
+            diagnostic = (error > 1.).then_some((error, estimate.1, estimate.2, estimate.3));
             let factor = (0.9 / if euler { error.sqrt() } else { error.cbrt() }).clamp(0.1, 4.0);
             control.suggested = dt * factor;
             if error > 1.0 {
+                continue;
+            }
+            // An ideal jump (e.g. IF) cannot be resolved by subdividing
+            // indefinitely. Bound only this additional edge search. The
+            // ordinary error, Newton and charge tests above remain mandatory.
+            let edge_floor = (limit / 4096.).max(128. * f64::EPSILON * t);
+            if dt > edge_floor && unresolved {
+                control.suggested = dt / 2.;
                 continue;
             }
             observe(half, &mid, &mid_currents)?;
@@ -435,6 +485,20 @@ impl Solver<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn verification_bisects_intervals_without_resetting_the_trial_budget() {
+        let mut refined = StepControl::verification();
+        let primary = StepControl::new();
+        assert_eq!(refined.remaining, 2 * primary.remaining);
+        assert_eq!(refined.error_multiplier, 8.);
+        refined.reserve().unwrap();
+        refined.restart();
+        assert_eq!(refined.remaining, 2 * MAX_TRIALS - 1);
+        refined.remaining = 0;
+        refined.restart();
+        assert!(refined.reserve().is_err());
+    }
 
     #[test]
     fn parallel_variants_share_the_nominal_trial_budget() {

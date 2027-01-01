@@ -274,11 +274,46 @@ fn samples<'a, T: Copy>(
                 },
                 Kind::A { .. } => voltage.skip(1, "internal amplifier state unavailable"),
                 Kind::T { .. } => voltage.skip(1, "second port current unavailable"),
-                Kind::Behavior { voltage: true, .. } => {
-                    voltage.skip(1, "behavioral voltage model not independently checked")
+                Kind::Behavior {
+                    voltage: is_v,
+                    expr,
+                } => {
+                    let value = if matches!(point, Point::Ac(_)) {
+                        None // A small signal alone does not determine the bias.
+                    } else {
+                        expr.observed(|node| v(node).map(|z| z.re), |k| amp(k).map(|z| z.re))
+                    };
+                    match (is_v, value) {
+                        (true, Some(value)) => check_v(&mut voltage, value.into()),
+                        (false, Some(value)) => check_i(&mut current, value.into()),
+                        (true, None) => {
+                            voltage.skip(1, "behavioral voltage model not independently checked")
+                        }
+                        (false, None) => {
+                            current.skip(1, "behavioral current model not independently checked")
+                        }
+                    }
                 }
-                Kind::Behavior { voltage: false, .. } => {
-                    current.skip(1, "behavioral current model not independently checked")
+                Kind::S { plus, minus, model } if !matches!(point, Point::Ac(_)) => {
+                    if let (Some(control), Some(port)) = (drop(*plus, *minus), dv) {
+                        // Independently interpolate log resistance, without the
+                        // device's conductance derivative or linearized current.
+                        let resistance = if model.on == model.off {
+                            if control.re > model.on {
+                                model.ron
+                            } else {
+                                model.roff
+                            }
+                        } else {
+                            let x =
+                                ((control.re - model.off) / (model.on - model.off)).clamp(0., 1.);
+                            let t = x * x * (3. - 2. * x);
+                            ((1. - t) * model.roff.ln() + t * model.ron.ln()).exp()
+                        };
+                        check_i(&mut current, port / resistance)
+                    } else {
+                        current.skip(1, "nonlinear device model not independently checked")
+                    }
                 }
                 Kind::Q { .. } | Kind::M { .. } | Kind::D(_) | Kind::S { .. } => {
                     current.skip(1, "nonlinear device model not independently checked")
@@ -317,6 +352,63 @@ mod tests {
             crate::parse_deck(deck).unwrap(),
             crate::solve(deck).unwrap().analyses,
         )
+    }
+
+    #[test]
+    fn observed_switch_law_checks_both_polarities_and_excludes_unbiased_ac() {
+        let (c, mut analyses) = fixture(
+            "switches
+V1 a 0 1
+Vc ctrl 0 .5 AC 1
+S1 a 0 ctrl 0 hi
+S2 a 0 ctrl 0 lo
+.model hi VSWITCH(VON=1 VOFF=0 RON=1 ROFF=100)
+.model lo VSWITCH(VON=0 VOFF=1 RON=1 ROFF=100)
+.dc Vc -1 2 .25
+.ac lin 1 1k 1k
+.end",
+        );
+        let checks = audit(&c, &analyses[0]);
+        assert_eq!(checks[1].status, Status::Pass);
+        assert_eq!(checks[1].checked, 26);
+        assert_eq!(audit(&c, &analyses[1])[1].skipped, 2);
+        let AnalysisResult::Dc { data, .. } = &mut analyses[0] else {
+            panic!()
+        };
+        // Keep KCL satisfied by shuffling current between branches.
+        data.currents_a.get_mut("S1").unwrap()[6] += 1e-4;
+        data.currents_a.get_mut("S2").unwrap()[6] -= 1e-4;
+        let checks = audit(&c, &analyses[0]);
+        assert_eq!(checks[0].status, Status::Pass);
+        assert_eq!(checks[1].violations, 2);
+    }
+
+    #[test]
+    fn observed_expressions_use_reported_probes_and_lazy_arms() {
+        let (c, mut analyses) = fixture(
+            "observable E/G
+V1 a 0 2
+R1 a b 1k
+Vsense b 0 0
+E1 y 0 VALUE={IF(V(a)>=0,LIMIT(1k*I(Vsense),3,0),1/0)}
+G1 0 z TABLE {ABS(V(y))} (0,0) (4,2m)
+R2 z 0 1k
+.op
+.end",
+        );
+        assert!(
+            audit(&c, &analyses[0])
+                .iter()
+                .all(|a| a.status == Status::Pass)
+        );
+        let AnalysisResult::Op { data } = &mut analyses[0] else {
+            panic!()
+        };
+        data.voltages_v.get_mut("y").unwrap()[0] += 1.;
+        let checks = audit(&c, &analyses[0]);
+        assert_eq!(checks[1].violations, 1);
+        assert_eq!(checks[2].violations, 1);
+        assert_eq!(checks[2].worst.as_ref().unwrap().probe, "E1");
     }
 
     #[test]

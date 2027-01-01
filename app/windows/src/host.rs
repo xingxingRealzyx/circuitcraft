@@ -292,7 +292,7 @@ pub fn run(cli: &Path, p: &Value, stop: &AtomicBool) -> Result<Value> {
         &[command, "--matrix", matrix, "-"],
         input,
         stop,
-        300,
+        if command == "verify" { 1500 } else { 300 },
         96 * MIB,
     )?;
     let digest = format!("{:x}", Sha256::digest(input.as_bytes()));

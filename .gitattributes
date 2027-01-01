@@ -1,0 +1,2 @@
+# The independent comparator validates the exact bytes of reviewed fixtures.
+examples/semiconductors/*.cir text eol=lf

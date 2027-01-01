@@ -45,7 +45,12 @@ python3 -B tools/verify_advanced.py --bin "$bin" --matrix sparse
 
 ```sh
 python3 -B tools/check_closed_loop.py --bin target/release/circuitcraft > target/control.json
+python3 -B tools/check_closed_loop.py --bin target/release/circuitcraft --verify > target/control-audit.json
 ```
+
+`--verify` 追加全窗数值核验，核对输入和原始求解输出的摘要，保留 `operating_status` 与 `numerical_status`。任一项失败时总结果为 FAIL。工作指标通过但数值覆盖不足时为 HOLD。这两种情况都会输出报告并返回非零退出码。完整核验会多次求解，运行时间可能超过十分钟。
+
+平滑开关在快速边沿有漏算风险。普通 TR-BDF2 分别检查两个半步内控制电压的变化。若穿越过渡区且单个半步变化大于过渡带宽的八分之一，就二分重试。附加搜索下限取当前局部步长上限的 1/4096 和浮点时间保护值中的较大者，避免对理想跃变无限切分。三点控制电压范围与过渡区相交且跨度不超过带宽时，将局部误差要求加严 32 倍。原有收敛、步长和报告误差检查继续生效。独立回归用 1 ns 斜坡驱动 1 ps 的开关过渡，对照 RC 卷积结果。
 
 可同时附加 `--library /path/to/pcbcraft-library --sdk /path/to/craft-library`，验证自有库审核模板的引脚、标称外围和激励。带库指纹的报告请写到仓库以外。控制器保持通用模型。检查脚本使用三段时间加权测量、开关活动、启动时间、峰值、最低电压和电荷平衡。PG 仅接上拉，不参与判定。
 
@@ -54,6 +59,8 @@ python3 -B tools/check_closed_loop.py --bin target/release/circuitcraft > target
 | 450 至 500 µs | 3.3010 V | 300.09 mA | 2.29 mV |
 | 570 至 620 µs | 3.3065 V | 150.60 mA | 8.40 mV |
 | 750 至 800 µs | 3.2984 V | 299.86 mA | 2.87 mV |
+
+本次 macOS arm64 开发版对 43,521 个输出样点完成 4,044,499 次数值检查，超差 0 次。电感的 43,520 个积分区间全部通过。三个电容共有 130,560 个积分区间，其中 127,606 个通过，2,954 个积分精度不足。工作指标为 PASS，全窗数值结论和总结果均为 HOLD。
 
 窗口极差包含恢复趋势，不能直接解释成开关纹波。原厂宏模型的[原生测试与外部参考](vendor-startup.md)单独记录。
 
@@ -64,7 +71,7 @@ target/release/circuitcraft check-trace examples/power/trace.json
 target/release/circuitcraft trace examples/power/trace.json > target/probes.json
 ```
 
-[请求](../examples/power/trace.json)包含一条瞬态网表、`voltages` 节点列表及 `currents` 元件列表。可省略任一列表，共 1 至 1,024 路。预检检查回流路径、矩阵和输出规模，解析大小写并拒绝重复、地及内部探针。报告预算按探针数与时间点数的乘积计算，最多 200 万个值。输出最多 10 万个时间点。默认 TR-BDF2 最多试步 100 万次，选用 [Gear](gear.md) 时为 600 万次。全电路状态仍参与求解。报告含 `check`、`time_s`、`voltages_v` 和 `currents_a`。Rust 入口为 `circuitcraft::trace::{check, solve, check_with_backend, solve_with_backend}`。默认选择性报告与完整报告使用相同的 TR-BDF2 流程。`trace` 与 `periodic` 均可选 Gear，`check-trace` 可做选择性瞬态预检。偏置电感和损耗支路另见[磁性元件](magnetics.md)。
+[请求](../examples/power/trace.json)包含一条瞬态网表、`voltages` 节点列表及 `currents` 元件列表。可省略任一列表，共 1 至 1,024 路。预检检查回流路径、矩阵和输出规模，解析大小写并拒绝重复、地及内部探针。报告预算按探针数与时间点数的乘积计算，最多 200 万个值。输出最多 10 万个时间点。默认 TR-BDF2 最多试步 200 万次，选用 [Gear](gear.md) 时为 600 万次。全电路状态仍参与求解。报告含 `check`、`time_s`、`voltages_v` 和 `currents_a`。Rust 入口为 `circuitcraft::trace::{check, solve, check_with_backend, solve_with_backend}`。默认选择性报告与完整报告使用相同的 TR-BDF2 流程。`trace` 与 `periodic` 均可选 Gear，`check-trace` 可做选择性瞬态预检。偏置电感和损耗支路另见[磁性元件](magnetics.md)。
 
 ### 限定记录时段与抽样间隔
 

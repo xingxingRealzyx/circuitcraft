@@ -257,3 +257,46 @@ fn ideal_input_capacitor_keeps_slope_and_source_kcl_at_tiny_steps() {
         }
     }
 }
+
+#[test]
+fn narrow_switch_transition_has_the_correct_integrated_charge() {
+    // A mirrored switch current charges R || C. A 1 ns linear gate ramp
+    // crosses the 1 mV transition in one ps, between requested samples.
+    // Compute the RC convolution independently with exact plateau areas
+    // and midpoint quadrature only inside the smooth transition.
+    let deck = "PWM charge
+Vcc v 0 1
+V1 ctrl 0 PWL(0 0 1n 1)
+S1 v sense ctrl 0 sw
+Vsense sense 0 0
+F1 0 out Vsense 1
+R1 out 0 1meg
+C1 out 0 1n
+.model sw VSWITCH(RON=1 ROFF=1k VON=0.123 VOFF=0.122)
+.tran 1n 1n
+.end";
+    let (lo, width, decay) = (0.122_f64, 0.001_f64, 1e-6_f64);
+    let transition: f64 = (0..4096)
+        .map(|i| {
+            let x = (f64::from(i) + 0.5) / 4096.;
+            let conductance = 1000_f64.powf(x * x * (3. - 2. * x) - 1.);
+            conductance * (-(1. - lo - width * x) * decay).exp()
+        })
+        .sum();
+    let expected = 1000. * (-(1. - lo) * decay).exp() + transition * width / 4096.
+        - 1e6 * (-(1. - lo - width) * decay).exp_m1();
+    for backend in [Backend::Sparse, Backend::Dense] {
+        // Reverse the gate polarity and both threshold signs together.
+        let reverse = deck
+            .replace("sense ctrl 0 sw", "sense 0 ctrl sw")
+            .replace("VON=0.123 VOFF=0.122", "VON=-0.123 VOFF=-0.122");
+        for circuit in [deck, &reverse] {
+            let r = solve_with_backend(circuit, backend).unwrap();
+            let Tran { data, time_s } = &r.analyses[0] else {
+                panic!()
+            };
+            assert_eq!(time_s.len(), 2);
+            close(data.voltages_v["out"][1], expected, 2e-6);
+        }
+    }
+}

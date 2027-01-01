@@ -2,6 +2,13 @@
 //! A zero pivot is reported to the caller, never repaired with a hidden shunt.
 use super::{C, Corrections, add_complex};
 
+// Real DC and transient stamps, including most structural zeros, need
+// only an absolute value. AC coefficients keep the full complex norm.
+#[inline]
+fn magnitude(z: C) -> f64 {
+    if z.im == 0. { z.re.abs() } else { z.norm() }
+}
+
 pub(super) struct Dense {
     rows: Vec<Vec<C>>,
     corrections: Corrections,
@@ -46,7 +53,7 @@ impl Dense {
         self.finish();
         let n = self.rows.len();
         for (i, row) in self.rows.iter_mut().enumerate() {
-            let scale = row[..n].iter().map(|z| z.norm()).fold(0.0, f64::max);
+            let scale = row[..n].iter().copied().map(magnitude).fold(0.0, f64::max);
             if scale == 0.0 {
                 return Err(format!(
                     "unconstrained {} (floating node or invalid branch)",
@@ -103,10 +110,13 @@ impl Dense {
         }
         for (i, row) in original.iter().enumerate() {
             let mut residual = -row[n];
-            let mut scale = row[n].norm();
+            let mut scale = magnitude(row[n]);
             for (&a, &b) in row.iter().zip(&x) {
-                residual += a * b;
-                scale += (a * b).norm();
+                if a != C::ZERO {
+                    let term = a * b;
+                    residual += term;
+                    scale += magnitude(term);
+                }
             }
             if !residual.is_finite()
                 || !scale.is_finite()

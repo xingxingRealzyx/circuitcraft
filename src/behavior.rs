@@ -381,6 +381,47 @@ fn limit(v: &[f64], x: Id, a: Id, b: Id) -> Id {
 }
 
 impl Expr {
+    /// Reconstruct a scalar from public probes for the constitutive audit.
+    /// No solver branch map, Newton state or Jacobian is used. An unselected
+    /// IF arm may contain a private probe or an expression outside its domain.
+    pub(crate) fn observed(
+        &self,
+        voltage: impl Fn(usize) -> Option<f64>,
+        current: impl Fn(usize) -> Option<f64>,
+    ) -> Option<f64> {
+        fn scalar(
+            terms: &[Term],
+            k: Id,
+            voltage: &impl Fn(usize) -> Option<f64>,
+            current: &impl Fn(usize) -> Option<f64>,
+        ) -> Option<f64> {
+            let read = |i| scalar(terms, i, voltage, current);
+            let y = match terms[k] {
+                Term::Literal(x) => x,
+                Term::Voltage(i) => voltage(i)?,
+                Term::Current(i) => current(i)?,
+                Term::Neg(i) => -read(i)?,
+                Term::Abs(i) => read(i)?.abs(),
+                Term::Exp(i) => read(i)?.exp(),
+                Term::If(test, a, b) => read(if read(test)? != 0. { a } else { b })?,
+                Term::Limit(i, a, b) => {
+                    let (x, l, h) = (read(i)?, read(a)?, read(b)?);
+                    x.clamp(l.min(h), l.max(h))
+                }
+                Term::Binary(Op::Sub, a, b) => match (terms[a], terms[b]) {
+                    (Term::Exp(i), Term::Literal(1.)) => read(i)?.exp_m1(),
+                    (Term::Literal(1.), Term::Exp(i)) => -read(i)?.exp_m1(),
+                    _ => read(a)? - read(b)?,
+                },
+                Term::Binary(op, a, b) => apply(op, read(a)?, read(b)?).ok()?,
+            };
+            y.is_finite().then_some(y)
+        }
+        let x = scalar(&self.terms, self.terms.len() - 1, &voltage, &current)?;
+        let value = transfer(&self.table, x).0;
+        value.is_finite().then_some(value)
+    }
+
     /// Only a direct V(p,n) or V(p)-V(n) probe (V(p) with grounded n)
     /// defines an I-V table in the branch's own reference direction.
     pub(crate) fn voltage_table(&self, p: usize, n: usize) -> Option<&[(f64, f64)]> {

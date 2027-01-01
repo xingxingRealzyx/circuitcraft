@@ -9,8 +9,9 @@ on:
       - 'release/**'
       - 'tests/**'
       - 'examples/**'
-      - 'tools/check_preview.py'
+      - 'tools/**'
       - 'Cargo.*'
+      - '.gitattributes'
       - '.github/workflows/desktop-preview.yml'
 
 permissions:
@@ -30,7 +31,7 @@ jobs:
     timeout-minutes: 45
     env:
       PYTHONUTF8: '1'
-      PREVIEW: 0.6.0-preview.4
+      PREVIEW: 0.6.0-preview.9
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -71,4 +72,6 @@ jobs:
           fi
           export CIRCUITCRAFT_TEST_PREVIEW="$("$python" -c 'import os,sys;print(os.path.abspath(sys.argv[1]))' "target/unpacked/$name" | tr -d '\r')"
           "$python" -B -m unittest discover -s tests -p 'test*preview.py' -v
-          "$python" -B tools/check_preview.py --root "$CIRCUITCRAFT_TEST_PREVIEW" --out target/checks.json
+          node --test tests/desktop/plots.cjs
+          node tests/desktop/netlists.cjs > target/desktop-netlists.json
+          "$python" -B tools/qualify_preview.py --root "$CIRCUITCRAFT_TEST_PREVIEW" --out target/qualification

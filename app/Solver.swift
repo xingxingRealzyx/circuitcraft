@@ -35,7 +35,8 @@ struct AnalysisJob {
     }
 
     func run(_ cli: URL, cancel: DispatchSemaphore) throws -> String {
-        try run(cli, cancel: cancel, limits: Limits())
+        // A verification may replay the circuit with a second backend and finer time steps.
+        try run(cli, cancel: cancel, limits: Limits(seconds: command == "verify" ? 1500 : 300))
     }
 
     func run(_ cli: URL, cancel: DispatchSemaphore, limits: Limits) throws -> String {

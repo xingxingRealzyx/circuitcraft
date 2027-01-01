@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,51 @@ import manage_preview as manager
 import windows_notices as notices
 
 ROOT = Path(__file__).resolve().parents[1]
+CALIBRATION_FILES = ("dc-divider.json", "ac-inductor.json", "rc-step.json", "rc-template.json",
+                     "rc-fit.csv", "rc-validation.csv")
+# Older previews can still be managed. New packages require both commands.
+REQUIRED_COMMANDS = {"verify": "circuitcraft.verification/1", "calibrate": "circuitcraft.calibration/1"}
+
+
+def calibration(root):
+    # Keep command-line requests separate from the 16 desktop examples.
+    shutil.copyfile(ROOT / "tools/calibration_csv.py", root / "calibration_csv.py")
+    folder = root / "calibration"
+    folder.mkdir()
+    for name in CALIBRATION_FILES:
+        shutil.copyfile(ROOT / "examples/calibration" / name, folder / name)
+
+
+def solver_protocol(cli, root, base):
+    profile = manager.decode(manager.command([cli, "--capabilities"], root))
+    manager.capabilities(profile, base)
+    for command, schema in REQUIRED_COMMANDS.items():
+        manager.require(profile["commands"].get(command) == schema, "Expected "+command+" protocol "+schema)
+
+
+def stage_pe(source, dest, *, solver):
+    # Cargo can hard-link a release executable to deps/. Never install that
+    # inode. Check the independent copy, including for cross-compiled builds.
+    info = source.lstat()
+    manager.require(stat.S_ISREG(info.st_mode) and not
+                    (getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT),
+                    "Expected regular build output: "+str(source))
+    dest.parent.mkdir(exist_ok=True)
+    with source.open("rb") as src, dest.open("xb") as dst:
+        shutil.copyfileobj(src, dst)
+    manager.plain(dest)
+    manager.check_pe(dest)
+    data = dest.read_bytes()
+    manager.require(b"circuitcraft.capabilities/1" in data, "Missing capabilities protocol")
+    if solver:
+        # Static markers only. A cross build cannot attest to live commands.
+        for command, schema in REQUIRED_COMMANDS.items():
+            manager.require(command.encode() in data and
+                            re.search(re.escape(schema.encode()) + rb"(?![0-9])", data),
+                            "Missing Windows solver protocol "+schema)
+    else:
+        manager.require(b"--pcb-bridge" in data and REQUIRED_COMMANDS["verify"].encode() in data,
+                        "Missing desktop bridge or verification protocol")
 
 
 def expected_files():
@@ -29,15 +75,7 @@ def expected_files():
 def windows(root, build, target):
     for source, path in (("circuitcraft-desktop.exe", "CircuitCraft.exe"),
                          ("circuitcraft.exe", "bin/circuitcraft.exe")):
-        src = build / source
-        manager.plain(src)
-        manager.check_pe(src)
-        data = src.read_bytes()
-        manager.require(b"circuitcraft.capabilities/1" in data and
-                        (source == "circuitcraft.exe" or b"--pcb-bridge" in data),
-                        "Missing desktop or solver protocol")
-        (root / path).parent.mkdir(exist_ok=True)
-        shutil.copyfile(src, root / path)
+        stage_pe(build / source, root / path, solver=source == "circuitcraft.exe")
     resources = root / "examples"
     resources.mkdir()
     for name, src in expected_files().items():
@@ -99,6 +137,7 @@ def build(args):
         for src in ("LICENSE", "THIRD_PARTY_NOTICES.md", "release/QUICKSTART.md",
                     "release/manage_preview.py", "tools/check_preview.py"):
             shutil.copyfile(ROOT / src, root / Path(src).name)
+        calibration(root)
         (root / "third-party").mkdir()
         for license_file in (ROOT / "third-party").glob("*.txt"):
             shutil.copyfile(license_file, root / "third-party" / license_file.name)
@@ -109,7 +148,7 @@ def build(args):
         native = platform == manager.host()
         if native:
             _, cli, _ = manager.layout(root, base)
-            manager.capabilities(manager.decode(manager.command([cli, "--capabilities"], root)), base)
+            solver_protocol(cli, root, base)
             subprocess.run([sys.executable, "-B", root / "check_preview.py", "--root", root],
                            check=True, timeout=240, stdout=subprocess.DEVNULL)
         elif not args.cross or platform != manager.WIN:
