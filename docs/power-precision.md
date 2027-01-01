@@ -45,7 +45,7 @@ python3 -B tools/verify_advanced.py --bin target/release/circuitcraft --matrix s
 
 ## 原厂候选验证
 
-需要配套的本地 R30/M26 SDK、ngspice 47 及本人有权使用的原厂文件。第五批用器件库的 `tools/stage_ti_p1.py --batch fifth` 在仓库外暂存。设置 `vendor_dir` 指向暂存目录，`ngspice` 指向可信的可执行文件。输出目录必须尚未创建。
+需要配套的本地 R30/M27 或 R30/M26 SDK、ngspice 47 及本人有权使用的原厂文件。第五批用器件库的 `tools/stage_ti_p1.py --batch fifth` 在仓库外暂存。设置 `vendor_dir` 指向暂存目录，`ngspice` 指向可信的可执行文件。输出目录必须尚未创建。
 
 ```sh
 library=../pcbcraft-library

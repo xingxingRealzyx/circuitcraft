@@ -11,7 +11,7 @@ from pathlib import Path
 from board_coverage import exercise, inventory_row
 from check_preview import invoke, verification_summary
 from check_library_passives import read, require, unique
-from power_run import PIN, bindings, save
+from power_run import bindings, save
 
 # PCB nets are the PCBCraft export from this specific schematic. Do not reuse
 # stale connectivity after a schematic edit, even one retaining the design ID.
@@ -103,7 +103,7 @@ def selection(links, parts, fitted, nominal):
 
 
 def extract(board, library, sdk, inventory=None):
-    _, inspect = bindings(library, sdk)
+    _, inspect, pin = bindings(library, sdk)
     catalog, digest = read(library, "release/catalog.json", 96)
     require(digest == CATALOG, "unexpected R30 catalog")
     records = unique([(row["summary"]["part_id"], row) for row in catalog["parts"]])
@@ -132,7 +132,7 @@ def extract(board, library, sdk, inventory=None):
             model, actual = read(board, "P4-C6-Uno/models/"+key+".json")
             source = model["manifest"]["integrated_source"]
             require(actual == key and source["library_id"] == "PCBCraft"
-                    and source["source_sha256"] == PIN["library_sha256"], "invalid snapshot "+ref)
+                    and source["source_sha256"] == pin["library_sha256"], "invalid snapshot "+ref)
             verified.add(key)
         result = inspect(part_id)
         part = parts[ref] = result["part"]
@@ -151,7 +151,7 @@ def extract(board, library, sdk, inventory=None):
     values = selection(links, parts, fitted, nominal)
     return links, values, dict(stats, components=len(symbols), fitted=len(fitted), models=len(verified),
                                schematic_sha256=sh, pcb_sha256=ph, bom_sha256=sha256(raw).hexdigest(),
-                               pin=PIN, catalog_sha256=digest, nominal_si=values)
+                               pin=pin, catalog_sha256=digest, nominal_si=values)
 
 
 def crossing(r, c, ramp):

@@ -15,14 +15,17 @@ import tempfile
 
 from check_library_passives import read, require
 from check_power_templates import category
-from check_power_tree import PIN, APPS_SHA
+from check_power_tree import APPS_SHA
 from check_tps62162_startup import digest, run_solver
 import power_catalog as model
 from power_run import binaries, bindings, save, solve
 from power_waveforms import compare, read_raw
 
 ARCHIVE_SHA = "73ffc50327a7e54f9d584b268f7c68f1d43156c024e111eab31afe05390a7f15"
-POLICY_SHA = "112a57a02790a02c245d8197b52c64f27bde51e5524f184bf6318d63942e535b"
+POLICIES = {
+    26: ("112a57a02790a02c245d8197b52c64f27bde51e5524f184bf6318d63942e535b", 1),
+    27: ("68a2890d7a4e6717dca32956d8c5afa0b94876d3f44187a5bcab616e9f82c53c", 18),
+}
 LIMITS = dict(window_fraction=.04, peak_fraction=.1, comparison_rms_fraction=.005,
               comparison_peak_fraction=.02, current_peak_fraction=.03, min_source_power_fraction=.90)
 WINDOWS = dict(nominal=(1800, 1900), half=(2300, 2400), recovered=(2900, 3000),
@@ -54,9 +57,10 @@ def archive(path, cases):
 
 
 def inventory(library, sdk, jobs):
-    apps, inspect = bindings(library, sdk)
+    apps, inspect, pin = bindings(library, sdk)
     policy, policy_hash = read(library, "models/spice-files.json")
-    require(policy_hash == POLICY_SHA, "M26 distribution policy changed")
+    expected_hash, count = POLICIES[pin["models_revision"]]
+    require(policy_hash == expected_hash, "distribution policy changed")
     with ThreadPoolExecutor(max_workers=jobs) as pool:
         mains = list(pool.map(inspect, [a["part_id"] for a in apps]))
         selected = [app for app, raw in zip(apps, mains) if category(raw["part"]) is not None]
@@ -65,8 +69,8 @@ def inventory(library, sdk, jobs):
     require(Counter(c["kind"] for c in cases) == dict(buck=52, boost=10, buck_boost=8, ldo=20,
             load=6, usb=13, mux=2, fuse=2, pd=2, gauge=1), "unexpected R30 power categories")
     linked = {c["part_id"] for c in cases if c["parts"]["U1"]["reviewed_spice_binding"]}
-    require(linked == set(policy["external"]) == {"C40256"}, "M26 controller inventory mismatch")
-    return cases
+    require(linked == set(policy["external"]) and len(linked) == count, "controller inventory mismatch")
+    return cases, pin, policy_hash
 
 
 def window(data, key, start, end):
@@ -238,7 +242,7 @@ def exercise(case, args):
 
 def audit(args):
     hashes = binaries(args)
-    cases = inventory(args.library, args.sdk, args.jobs)
+    cases, pin, policy_hash = inventory(args.library, args.sdk, args.jobs)
     historical = archive(args.p1_d, cases)
     source = Path(__file__).resolve().parent
     modules = ("power_catalog", "check_power_catalog", "power_run", "power_waveforms",
@@ -266,9 +270,9 @@ def audit(args):
                    p1_d_vendor_history=Counter(historical.values()),
                    p1_d_unselected_results=Counter(r["status"] for r in rows if r["p1_d_vendor_history"] == "NOT_SELECTED"),
                    vendor_models_run=0, new_vendor_passes=0)
-    report = dict(format="circuitcraft.power-catalog/1", pin=PIN, applications_sha256=APPS_SHA,
+    report = dict(format="circuitcraft.power-catalog/1", pin=pin, applications_sha256=APPS_SHA,
                   p1_d_templates_sha256=ARCHIVE_SHA if args.p1_d else None, binaries=hashes, sources=files,
-                  spice_policy_sha256=POLICY_SHA, external_models_used=False, controller_basis="engineering",
+                  spice_policy_sha256=policy_hash, external_models_used=False, controller_basis="engineering",
                   limits=LIMITS, windows_us=WINDOWS, summary=summary, templates=rows)
     save(args.out/"report.json", report)
     return summary

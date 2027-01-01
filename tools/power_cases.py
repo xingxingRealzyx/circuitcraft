@@ -8,7 +8,9 @@ import re
 
 import check_library_passives as library
 from check_library_passives import require
+from check_power_tree import M27_PIN, PIN
 from compare_tps62162 import digest_json
+from power_run import reviewed_spice
 
 
 @dataclass(frozen=True)
@@ -207,7 +209,8 @@ def vendor_bytes(directory, case, size):
     for path in (directory / filename, staged):
         if not path.exists() and not path.is_symlink():
             continue
-        require(path.resolve() == path and path.is_file() and path.stat().st_size == size <= 2**21,
+        require(path.resolve() == path and path.is_file() and 0 < path.stat().st_size <= 2**21
+                and (size is None or path.stat().st_size == size),
                 "invalid local TI file")
         raw = path.read_bytes()
         require(sha256(raw).hexdigest() == case.model_sha256, "wrong TI model bytes")
@@ -296,18 +299,8 @@ def feedforward_part(inspect):
 
 
 def bind(root, sdk, pin, app, case, vendor_dir):
-    candidates = CANDIDATES / case.batch
-    manifest, index_hash = library.read(root, candidates / "manifest.json", 1)
-    require(manifest["format"] == "craft.spice-candidates/1" and manifest["pin"] == pin
-            and manifest["revision"] == 1, "stale TI candidate index")
     pid = app["part_id"]
     require(re.fullmatch(r"C\d{1,12}", pid, re.ASCII), "invalid primary part")
-    entry, = [e for e in manifest["entries"] if e["part_id"] == pid]
-    descriptor, model_hash = library.read(root, candidates / pid / "spice.json", 1)
-    filename = case.chip + "_TRANS.lib"
-    require(entry["kind"] == "spice" and entry["review"]["status"] == "candidate"
-            and entry["sha256"] == model_hash and entry["filename"] == filename
-            and descriptor["part_id"] == pid, "unrecognized candidate")
     template = app["template"]
     require(app["id"] == template["id"] and app["revision"] == template["revision"],
             "template identity mismatch")
@@ -317,11 +310,29 @@ def bind(root, sdk, pin, app, case, vendor_dir):
         require(row["pin"] == pin, "inconsistent SDK release")
         return row
 
+    released = reviewed_spice(root, pid, inspect(pid)) if pin == M27_PIN else None
+    if released:
+        descriptor, model_hash = released
+        size = None  # Approved file SHA-256 is authoritative, still cap the local read.
+        provenance = dict(binding="reviewed")
+    else:
+        candidates = CANDIDATES / case.batch
+        manifest, index_hash = library.read(root, candidates / "manifest.json", 1)
+        source_pin = PIN if pin == M27_PIN else pin
+        require(manifest["format"] == "craft.spice-candidates/1" and manifest["pin"] == source_pin
+                and manifest["revision"] == 1, "stale TI candidate index")
+        entry, = [e for e in manifest["entries"] if e["part_id"] == pid]
+        descriptor, model_hash = library.read(root, candidates / pid / "spice.json", 1)
+        require(entry["kind"] == "spice" and entry["review"]["status"] == "candidate"
+                and entry["sha256"] == model_hash and entry["filename"] == case.chip + "_TRANS.lib"
+                and descriptor["part_id"] == pid, "unrecognized candidate")
+        size = entry["size_bytes"]
+        provenance = dict(binding="candidate", candidate_index_sha256=index_hash)
     ports = verify_template(case, template, descriptor, inspect)
-    vendor = vendor_bytes(vendor_dir, case, entry["size_bytes"])
+    vendor = vendor_bytes(vendor_dir, case, size)
     identity = dict(application=app["id"], revision=app["revision"], main_part_id=pid,
-                    mpn=case.mpn, candidate_index_sha256=index_hash, descriptor_sha256=model_hash,
-                    vendor_sha256=case.model_sha256, binding="candidate")
+                    mpn=case.mpn, descriptor_sha256=model_hash,
+                    vendor_sha256=case.model_sha256, **provenance)
     if case.feedforward:
         identity.update(study="feedforward", added_part=feedforward_part(inspect))
     effective, edits = normalize_vendor(case, vendor)

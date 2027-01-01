@@ -10,7 +10,7 @@ import tempfile
 from check_library_passives import require
 from check_power_corners import ERROR_LIMITS, summary, trial_key
 from check_power_devices import reference
-from check_power_tree import APPS_SHA, PIN
+from check_power_tree import APPS_SHA
 from power_cases import bind, CASES
 from power_optimizer import BASELINE, PREVIOUS, candidates, estimates, inspect_options, neighbors, seeds
 from power_response import performance, loop
@@ -186,9 +186,9 @@ def optimize(rounds, pool, evaluate, inject):
 
 
 def study(args):
-    apps, inspect = bindings(args.library, args.sdk)
+    apps, inspect, pin = bindings(args.library, args.sdk)
     app, = [a for a in apps if a["part_id"] == "C24966"]
-    identity, ports, model = bind(args.library, args.sdk, PIN, app, CASES["filtered"], args.vendor_dir)
+    identity, ports, model = bind(args.library, args.sdk, pin, app, CASES["filtered"], args.vendor_dir)
     parts = inspect_options(inspect)
     hashes = binaries(args)
 
@@ -203,7 +203,7 @@ def study(args):
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         report = optimize(args.rounds, pool, trial, injection)
     require(hashes == binaries(args), "binaries changed during optimization")
-    report.update(format="circuitcraft.power-optimizer/1", pin=PIN, applications_sha256=APPS_SHA,
+    report.update(format="circuitcraft.power-optimizer/1", pin=pin, applications_sha256=APPS_SHA,
                   identity=identity, binaries=hashes, parts=parts, output_error_limits_v=ERROR_LIMITS,
                   limitations=["Grouped tolerance stresses and ideal passives. Check DC bias, DCR and saturation.",
                                "Candidate model and band-limited injection. Hardware margins are unverified."])

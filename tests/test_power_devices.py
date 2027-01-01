@@ -135,6 +135,24 @@ class Candidate(unittest.TestCase):
         with patch.object(devices, "read", side_effect=[(self.index, devices.MANIFEST), (self.desc, "d"*64)]):
             return devices.bind("usb", self.root, self.root, [self.app], self.rows.get)
 
+    def test_m27_runs_without_candidate_sources_and_never_falls_back_after_tampering(self):
+        for row in self.rows.values():
+            row["pin"] = devices.M27_PIN
+        self.desc["data"]["kind"] = "spice"
+        metadata = self.root / "models/C24593/spice.json"
+        metadata.parent.mkdir(parents=True)
+        metadata.write_text(json.dumps(self.desc))
+        digest = sha256(metadata.read_bytes()).hexdigest()
+        self.rows["C24593"]["entries"] = [dict(part_id="C24593", kind="spice", sha256=digest,
+                                             review=dict(status="reviewed"))]
+        identity, model = self.bind()
+        self.assertEqual((identity["binding"], identity["descriptor_sha256"]), ("reviewed", digest))
+        self.assertNotIn("candidate_sha256", identity)
+        self.assertEqual(model, self.raw)
+        metadata.write_text(json.dumps(self.desc) + " ")
+        with self.assertRaisesRegex(ValueError, "reviewed SPICE"):
+            self.bind()
+
     def test_exact_bytes_one_identity_and_external_include(self):
         identity, model = self.bind()
         self.assertEqual(model, self.raw)
@@ -226,6 +244,20 @@ class Native(unittest.TestCase):
         with patch.object(run, "run", return_value=valid), patch.object(run, "read", return_value=({}, "bad")):
             with self.assertRaisesRegex(ValueError, "index"):
                 run.bindings(Path("."), "sdk")
+
+    def test_both_pins_keep_inspections_in_the_same_release(self):
+        index = dict(format="pcbcraft.applications/1", library_sha256=run.PIN["library_sha256"], items=[])
+        for pin, other in [(run.PIN, run.M27_PIN), (run.M27_PIN, run.PIN)]:
+            replies = [json.dumps(dict(pin=p)) for p in (pin, pin, other)]
+            with patch.object(run, "run", side_effect=replies), patch.object(run, "read", return_value=(index, run.APPS_SHA)):
+                _, inspect, current = run.bindings(Path("."), "sdk")
+                self.assertEqual(current, pin)
+                self.assertEqual(inspect("first")["pin"], pin)
+                with self.assertRaisesRegex(ValueError, "inconsistent SDK"):
+                    inspect("second")
+        forged = dict(run.PIN, models_revision=27)
+        with patch.object(run, "run", return_value=json.dumps(dict(pin=forged))), self.assertRaisesRegex(ValueError, "R30"):
+            run.bindings(Path("."), "sdk")
 
     def test_trace_identity_and_grid(self):
         self.assertEqual(run.validate(*native_trace(), 2, 1000)["V1"], [0., -.1, -.2])
@@ -395,12 +427,13 @@ class Verdict(unittest.TestCase):
             solved = [dict(application="usb-app", outcome="VENDOR_PASS"),
                       dict(application="mux-app", outcome="ENGINEERING_PASS")]
             with patch.object(batch, "arguments", return_value=args), \
-                    patch.object(batch, "bindings", return_value=([], None)), \
+                    patch.object(batch, "bindings", return_value=([], None, run.M27_PIN)), \
                     patch.object(batch, "bind", side_effect=bound), \
                     patch.object(batch, "experiment", side_effect=solved), \
                     patch.object(batch, "binaries", return_value={}), patch("builtins.print"):
                 self.assertNotEqual(batch.main(), 0)
             report = json.loads((args.out / "report.json").read_bytes())
+            self.assertEqual(report["pin"], run.M27_PIN)
             self.assertEqual(report["vendor_pass"], ["usb-app"])
             self.assertEqual(report["cases"]["mux"]["outcome"], "ENGINEERING_PASS")
             self.assertEqual(report["cases"]["buck"]["outcome"], "MISSING")

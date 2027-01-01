@@ -9,7 +9,7 @@ import re
 
 from check_library_passives import require
 from check_power_templates import category
-from check_power_tree import PIN
+from check_power_tree import M27_PIN, PIN
 
 CLASSES = {
     "降压转换器": "buck", "升压转换器": "boost", "升降压转换器": "buck_boost", "线性稳压器": "ldo",
@@ -41,7 +41,7 @@ def bind_part(row, inspect):
     raw = inspect(pid)
     p = raw["part"]
     pads, names = p["pin_pads"], p["pin_names"]
-    require(re.fullmatch(r"[URCLD][1-9][0-9]*", ref) and raw["pin"] == PIN
+    require(re.fullmatch(r"[URCLD][1-9][0-9]*", ref) and raw["pin"] in (PIN, M27_PIN)
             and p["part_id"] == pid and p["mpn"] == row["mpn"] and p["symbol_kind"] == KINDS[ref[0]]
             and set(pins) == set(names) == set(pads)
             and all(pads[k] == ([k, k+"@2"] if pid == "C2870148" and k in ("1", "4", "7", "10")

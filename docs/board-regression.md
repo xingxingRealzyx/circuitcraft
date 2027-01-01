@@ -1,6 +1,6 @@
 # 自有器件库与开发板回归
 
-ESP32-P4-C6-UNO Rev A 分两层回归。[电路脚本](../tools/check_development_board.py)提取实装无源网络并与解析解核对。[工程脚本](../tools/check_board_project.py)另外核验定版归档，调用 PCBCraft 对比原验收结果。源码不附带工程、BOM、器件快照或厂商库。两条路径均需在本机有权访问对应工程、R30/M26 库和受信任的 CLI。输出包含私有工程数据，请放在仓库外的新目录并只在本机使用。
+ESP32-P4-C6-UNO Rev A 分两层回归。[电路脚本](../tools/check_development_board.py)提取实装无源网络并与解析解核对。[工程脚本](../tools/check_board_project.py)另外核验定版归档，调用 PCBCraft 对比原验收结果。源码不附带工程、BOM、器件快照或厂商库。两条路径均需在本机有权访问对应工程、R30/M27 或 R30/M26 库和受信任的 CLI。输出包含私有工程数据，请放在仓库外的新目录并只在本机使用。
 
 ## 标称电路数值核验
 

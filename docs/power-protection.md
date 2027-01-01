@@ -12,7 +12,7 @@
 
 ## 复现
 
-在 CircuitCraft 根目录运行。准备可信的本地 R30/M26 库、配套 SDK、ngspice 47 和已经授权的 TI 原件。将 `ngspice` 设为可执行文件路径，`vendor_dir` 指向包含 `TPS2051B_TRANS.lib` 的库外目录。模型文件内容须保持原始字节。输出放在新的私有目录。
+在 CircuitCraft 根目录运行。准备可信的本地 R30/M27 或 R30/M26 库、配套 SDK、ngspice 47 和已经授权的 TI 原件。将 `ngspice` 设为可执行文件路径，`vendor_dir` 指向包含 `TPS2051B_TRANS.lib` 的库外目录。模型文件内容须保持原始字节。输出放在新的私有目录。
 
 ```sh
 library=../pcbcraft-library

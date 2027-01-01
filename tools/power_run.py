@@ -6,7 +6,7 @@ from pathlib import Path
 from functools import lru_cache
 
 from check_library_passives import read, require, run, unique
-from check_power_tree import APPS_SHA, PIN
+from check_power_tree import APPS_SHA, M27_PIN, PIN
 import check_tps62162_native as native
 import check_tps62162_startup as ref
 
@@ -25,15 +25,34 @@ def arguments(parser):
 
 
 def bindings(root, sdk):
-    def query(command, *params):
-        row = json.loads(run([sdk, command, root, *params]), object_pairs_hook=unique)
-        require(row["pin"] == PIN, "expected the R30/M26 SDK release")
+    pin = json.loads(run([sdk, "check", root]), object_pairs_hook=unique)["pin"]
+    require(pin in (PIN, M27_PIN), "expected the R30/M26 or R30/M27 SDK release")
+
+    @lru_cache(None)
+    def inspect(part):
+        row = json.loads(run([sdk, "inspect", root, part]), object_pairs_hook=unique)
+        require(row["pin"] == pin, "inconsistent SDK release")
         return row
-    query("check")
+
     index, digest = read(root, "release/applications.json")
     require(digest == APPS_SHA and index["format"] == "pcbcraft.applications/1"
-            and index["library_sha256"] == PIN["library_sha256"], "application index mismatch")
-    return index["items"], lru_cache(None)(lambda part: query("inspect", part))
+            and index["library_sha256"] == pin["library_sha256"], "application index mismatch")
+    return index["items"], inspect, pin
+
+
+def reviewed_spice(root, pid, inspected):
+    """Use reviewed M27 metadata even in a snapshot without candidate sources."""
+    if inspected["pin"] != M27_PIN:
+        return None
+    entries = [e for e in inspected["entries"] if e["kind"] == "spice"]
+    if not entries:
+        return None
+    entry, = entries
+    descriptor, digest = read(root, Path("models") / pid / "spice.json", 1)
+    require(entry["part_id"] == descriptor["part_id"] == pid and entry["sha256"] == digest
+            and entry["review"]["status"] == "reviewed" and descriptor["basis"] == "vendor"
+            and descriptor["data"]["kind"] == "spice", "invalid reviewed SPICE binding")
+    return descriptor, digest
 
 
 def save(path, data):

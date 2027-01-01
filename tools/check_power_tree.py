@@ -1,4 +1,4 @@
-"""Exercise one coupled, averaged power tree against a trusted R30/M26 checkout.
+"""Exercise one coupled, averaged power tree against a trusted R30/M26 or R30/M27 checkout.
 
 This is a system regression, not vendor model or application qualification.
 Keep outputs private and outside repositories. See docs/power-tree.md.
@@ -17,6 +17,10 @@ import check_tps62162_native as native
 PIN = dict(library_revision=30, models_revision=26,
            library_sha256="94a2235d5870b203ac35e846d5b5116ba2ca10b0fd6576e7f6c61bfa88ebd88a",
            models_sha256="3bb5a50075f628c5910a6679e8b13f5596cfc4c8bb8322d35032b3a874425372")
+# P1 candidate manifests retain their historical source pin. The parts and
+# application hashes are identical across these two approved model indexes.
+M27_PIN = dict(PIN, models_revision=27,
+               models_sha256="38063d64ea69421a7ee4faff067d86f4014963984242bfbbe80bb43a948e13aa")
 APPS_SHA = "9bacd668bbaeca1ecb4ffafc45aa45d1e9ebe157cdea284bd9b3af201a303202"
 RL_SHA = "60bb862aae807ed44a22c44ed694ac27bf48e6dad4a89f354577bffad7153f92"
 DCR = .062  # typical ohms in the pinned M26 series RL record
@@ -49,13 +53,14 @@ def bind(sdk, root):
     def query(command, *args):
         return json.loads(run([sdk, command, root, *args]), object_pairs_hook=unique)
 
-    require(query("check")["pin"] == PIN, "requires the exact R30/M26 release")
+    pin = query("check")["pin"]
+    require(pin in (PIN, M27_PIN), "requires the exact R30/M26 or R30/M27 release")
     index, digest = read(root, "release/applications.json")
     require(digest == APPS_SHA and index["format"] == "pcbcraft.applications/1"
-            and index["library_sha256"] == PIN["library_sha256"], "application index mismatch")
+            and index["library_sha256"] == pin["library_sha256"], "application index mismatch")
     rl = query("spice", "C2683174")
     model = rl["model"]
-    require(rl["pin"] == PIN and rl["level"] == "L1" and rl["entry"]["review"]["status"] == "reviewed"
+    require(rl["pin"] == pin and rl["level"] == "L1" and rl["entry"]["review"]["status"] == "reviewed"
             and rl["entry"]["sha256"] == "87efda96785bf4908405f8388f6969dfd1460982f35a29a6f0c169e54385da1e"
             and model["basis"] == "estimated" and model["part_id"] == "C2683174"
             and model["data"]["file_sha256"] == RL_SHA
@@ -73,7 +78,7 @@ def bind(sdk, root):
             if pid not in parts:
                 parts[pid] = query("inspect", pid)
             part = parts[pid]["part"]
-            require(parts[pid]["pin"] == PIN and part["mpn"] == p["mpn"] and part["part_id"] == pid
+            require(parts[pid]["pin"] == pin and part["mpn"] == p["mpn"] and part["part_id"] == pid
                     and part["pin_pads"] == {k: [k] for k in pins}, "part/pad mismatch " + pid)
             if ref == "U1":
                 require(pid == part_id, "IC mismatch")
@@ -94,7 +99,7 @@ def bind(sdk, root):
         stages[key] = dict(id=app["id"], mpn=parts[part_id]["part"]["mpn"],
                            parameters={k: v["default"] for k, v in template["inputs"].items()},
                            passives_si=values)
-    return dict(stages=stages, capacitance_f=caps, dcr_ohm=DCR, inductor_file_sha256=RL_SHA)
+    return dict(pin=pin, stages=stages, capacitance_f=caps, dcr_ohm=DCR, inductor_file_sha256=RL_SHA)
 
 
 def parameters(binding, parallel=True):
@@ -381,7 +386,7 @@ def audit(args):
                 "binary changed during simulation")
     return dict(format="circuitcraft.power-tree/1", status="PASS", scope="averaged_system",
                 vendor_models_verified=0, templates_verified=0, measured_hardware=False,
-                applications_sha256=APPS_SHA, pin=PIN, binaries=binaries, binding=binding,
+                applications_sha256=APPS_SHA, pin=binding["pin"], binaries=binaries, binding=binding,
                 drive_us=DRIVE, reference=reference, **variant)
 
 

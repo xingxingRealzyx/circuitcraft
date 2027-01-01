@@ -7,7 +7,7 @@ from pathlib import Path
 
 from check_library_passives import require
 from check_power_devices import reference
-from check_power_tree import PIN, APPS_SHA
+from check_power_tree import APPS_SHA
 from power_cases import bind, CASES
 from power_metrics import LIMITS
 from power_run import arguments, bindings, binaries, save, solve
@@ -48,9 +48,9 @@ def summary(trials, loops):
 
 
 def study(args, native_solver=solve, reference_solver=reference):
-    apps, inspect = bindings(args.library, args.sdk)
+    apps, inspect, pin = bindings(args.library, args.sdk)
     app, = [a for a in apps if a["part_id"] == "C24966"]
-    identity, ports, model = bind(args.library, args.sdk, PIN, app, CASES["filtered"], args.vendor_dir)
+    identity, ports, model = bind(args.library, args.sdk, pin, app, CASES["filtered"], args.vendor_dir)
     parts = inspect_caps(inspect)
     records = {}
 
@@ -125,7 +125,7 @@ def study(args, native_solver=solve, reference_solver=reference):
                 break
     qualified = next((r["candidate"]["pf"] for r in runs if r["summary"]["transient_pass"]
                       and r["summary"]["loop_pass"]), None)
-    report = dict(format="circuitcraft.power-corners/1", pin=PIN, applications_sha256=APPS_SHA,
+    report = dict(format="circuitcraft.power-corners/1", pin=pin, applications_sha256=APPS_SHA,
                   identity=identity, binaries=binaries(args), parts=parts, screen=screen, first_choice_pf=chosen,
                   ranked_pf=ranked, original_loop=original_loop, candidates=runs, records=records,
                   output_error_limits_v=ERROR_LIMITS, screened_pf=qualified, template_changed=False,

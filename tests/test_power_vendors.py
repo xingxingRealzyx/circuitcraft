@@ -16,6 +16,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 
 import check_power_vendors as batch
+import power_cases as power
 from power_cases import (CASES, MissingModel, feedforward_part, fixtures, normalize_vendor,
                          numbered, vendor_bytes, verify_template)
 import power_metrics as metrics
@@ -67,6 +68,34 @@ def signal(case):
 
 
 class Fixtures(unittest.TestCase):
+    def test_formal_snapshot_needs_no_candidates_but_requires_external_bytes(self):
+        case, template, desc, catalog = fixture("switch")
+        template.update(id="demo")
+        app = dict(id="demo", revision=1, part_id="C1", template=template)
+        raw = (".subckt " + case.chip + "_TRANS " + case.ports + "\n.ends\n").encode()
+        case = replace(case, model_sha256=sha256(raw).hexdigest())
+        desc["data"]["file_sha256"] = case.model_sha256
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work).resolve()
+            path = root / "models/C1/spice.json"
+            path.parent.mkdir(parents=True)
+            path.write_text(json.dumps(desc))
+            digest = sha256(path.read_bytes()).hexdigest()
+            catalog["C1"]["entries"] = [dict(part_id="C1", kind="spice", review=dict(status="reviewed"),
+                                            sha256=digest)]
+            for row in catalog.values():
+                row["pin"] = power.M27_PIN
+            with patch.object(power.library, "run", side_effect=lambda cmd: json.dumps(catalog[cmd[-1]])):
+                args = (root, "sdk", power.M27_PIN, app, case, root)
+                with self.assertRaises(MissingModel):
+                    power.bind(*args)
+                (root / "spice").mkdir()
+                (root / "spice" / (case.model_sha256 + ".cir")).write_bytes(raw)
+                identity, _, actual = power.bind(*args)
+                self.assertEqual((identity["binding"], identity["descriptor_sha256"]), ("reviewed", digest))
+                self.assertNotIn("candidate_index_sha256", identity)
+                self.assertEqual(actual, raw)
+
     def test_preflight_sparse_size_boundary(self):
         case = next(iter(CASES.values()))
         with patch.object(batch.native, "invoke") as invoke, patch.object(batch.native, "verify_check") as verify:

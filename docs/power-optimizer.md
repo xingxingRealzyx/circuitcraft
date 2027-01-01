@@ -4,7 +4,7 @@
 
 ## 运行
 
-使用 Python 3.9 及以上，按[器件实验](power-devices.md)准备本机 CircuitCraft、R30/M26 SDK、ngspice 47 和有许可的 TI `TPS63000_TRANS.lib`。设置 `vendor_dir` 和 `ngspice` 后在 CircuitCraft 根目录执行。
+使用 Python 3.9 及以上，按[器件实验](power-devices.md)准备本机 CircuitCraft、R30/M27 或 R30/M26 SDK、ngspice 47 和有许可的 TI `TPS63000_TRANS.lib`。设置 `vendor_dir` 和 `ngspice` 后在 CircuitCraft 根目录执行。
 
 ```sh
 library=../pcbcraft-library

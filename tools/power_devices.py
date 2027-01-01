@@ -6,7 +6,8 @@ from pathlib import Path
 import re
 
 from check_library_passives import read, require
-from check_power_tree import PIN
+from check_power_tree import M27_PIN, PIN
+from power_run import reviewed_spice
 import power_extended
 import power_buck
 import power_protection
@@ -59,7 +60,7 @@ def wiring(case, app, inspect):
         if p["part_id"] == "C2870148":
             for k in ("1", "4", "7", "10"):
                 pads[k].append(k+"@2")
-        require(row["pin"] == PIN and part["mpn"] == p["mpn"] and part["part_id"] == p["part_id"]
+        require(row["pin"] in (PIN, M27_PIN) and part["mpn"] == p["mpn"] and part["part_id"] == p["part_id"]
                 and set(part["pin_names"]) == set(p["pins"])
                 and part["pin_pads"] == pads, "wrong part or pad map")
         if ref == "U1":
@@ -95,27 +96,38 @@ def bind(key, root, folder, apps, inspect):
             identity["blocked_vendor"] = dict(reason=block["reason"], sha256=block["file_sha256"])
         return identity, b""
     extended = key in power_extended.CASES
-    batch = ROOT.with_name("ti-p1e") if extended else ROOT
-    index, h = read(root, batch / "manifest.json", 1)
-    require(index["pin"] == PIN and h == (power_extended.MANIFEST if extended else MANIFEST), "wrong candidate manifest")
-    item, = [i for i in index["entries"] if i["part_id"] == pid]
-    desc, digest = read(root, batch / pid / "spice.json", 1)
+    released = reviewed_spice(root, pid, inspect(pid))
+    if released:
+        desc, digest = released
+        size = None
+        identity.update(binding="reviewed", descriptor_sha256=digest)
+    else:
+        batch = ROOT.with_name("ti-p1e") if extended else ROOT
+        index, h = read(root, batch / "manifest.json", 1)
+        require(index["pin"] == PIN and h == (power_extended.MANIFEST if extended else MANIFEST),
+                "wrong candidate manifest")
+        item, = [i for i in index["entries"] if i["part_id"] == pid]
+        desc, digest = read(root, batch / pid / "spice.json", 1)
+        require(item["sha256"] == digest and item["review"]["status"] == "candidate"
+                and item["filename"] == case["filename"], "wrong binding")
+        size = item["size_bytes"]
+        identity.update(candidate_sha256=digest)
     data = desc["data"]
-    require(item["sha256"] == digest and item["review"]["status"] == "candidate"
-            and item["filename"] == case["filename"] and desc["basis"] == "vendor"
+    require(desc["basis"] == "vendor"
             and desc["part_revision"] == chip["revision"]
             and all(desc[k] == chip[k] for k in ("part_id", "mpn", "symbol_sha256", "land_sha256"))
             and data["file_sha256"] == case["model_sha256"] and data["entry_point"] == case["entry"]
             and [p["symbol_pin"] for p in data["ports"]] == PORTS[pid].split(), "wrong binding")
     raw = None
-    for f in (folder / item["filename"], folder / "spice" / (data["file_sha256"]+".cir")):
+    for f in (folder / case["filename"], folder / "spice" / (data["file_sha256"]+".cir")):
         if f.exists() or f.is_symlink():
-            require(f.resolve() == f and f.is_file() and f.stat().st_size == item["size_bytes"] < 2**21,
+            require(f.resolve() == f and f.is_file() and 0 < f.stat().st_size < 2**21
+                    and (size is None or f.stat().st_size == size),
                     "invalid vendor file")
             raw = f.read_bytes()
             require(sha256(raw).hexdigest() == data["file_sha256"], "wrong vendor bytes")
     if raw is None:
-        raise FileNotFoundError(item["filename"])
+        raise FileNotFoundError(case["filename"])
     header, = re.findall(rb"(?im)^\.subckt[ \t]+"+case["entry"].encode()+rb"[ \t]+(.+)$",
                          re.sub(rb"\r?\n\+", b" ", raw))
     require(header.decode("ascii").split("PARAMS:")[0].split() == [p["name"] for p in data["ports"]],
@@ -124,7 +136,7 @@ def bind(key, root, folder, apps, inspect):
     if key == "buck":
         model, count = re.subn(rb"(?im)^\.ic[ \t]+V\(EN \)=0", b"* EN IC at top level", raw)
         require(count == 1, "expected one EN IC")
-    identity.update(candidate_sha256=digest, vendor_sha256=data["file_sha256"],
+    identity.update(vendor_sha256=data["file_sha256"],
                     effective_sha256=sha256(model).hexdigest())
     return identity, model
 

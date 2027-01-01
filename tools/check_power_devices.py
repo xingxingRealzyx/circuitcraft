@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 
 from check_library_passives import require
-from check_power_tree import PIN, APPS_SHA
+from check_power_tree import APPS_SHA
 from power_devices import CASES, bind, decks, measure
 from power_metrics import LIMITS
 from power_extended import add_feedforward, feedforward
@@ -119,7 +119,7 @@ def main():
                     help="tighten LTE, comparator events and transition windows on TPS63070")
     ap.add_argument("--jobs", type=int, choices=range(1, 5), default=2)
     args = arguments(ap)
-    apps, inspect = bindings(args.library, args.sdk)
+    apps, inspect, pin = bindings(args.library, args.sdk)
     keys = args.case or list(CASES)
     require(len(set(keys)) == len(keys), "duplicate case")
     if getattr(args, "precision", False):
@@ -140,7 +140,7 @@ def main():
         tasks = {key: pool.submit(experiment, args, key, *values) for key, values in bound.items()}
         results.update((key, task.result()) for key, task in tasks.items())
     verified = [c["application"] for c in results.values() if c["outcome"] == "VENDOR_PASS"]
-    save(args.out/"report.json", dict(format="circuitcraft.power-devices/1", pin=PIN, applications_sha256=APPS_SHA,
+    save(args.out/"report.json", dict(format="circuitcraft.power-devices/1", pin=pin, applications_sha256=APPS_SHA,
                                       binaries=binaries(args), cases=results, vendor_pass=verified))
     print({k: v["outcome"] for k, v in results.items()})
     return int(any(not c["outcome"].endswith("_PASS") for c in results.values()))
