@@ -12,7 +12,7 @@ Use `circuitcraft calibrate examples/calibration/rc-step.json` for [single-compo
 
 ## macOS workbench from source
 
-On a Mac with the command line developer tools and Rust installed, run `bash app/build.sh` followed by `open target/desktop/CircuitCraft.app`. This [local development build](docs/desktop.md) bundles the solver and 16 examples. Inspect waveforms with two cursors, measure spectra, compare runs and view [long mixed-signal captures](docs/mixed.md). A matching PCBCraft build can open a read-only probe snapshot and receive a selected probe back. The desktop app is separate from the 0.6.0 preview archive.
+On a Mac with the command line developer tools and Rust installed, run `bash app/build.sh` followed by `open target/desktop/CircuitCraft.app`. This [local development build](docs/desktop.md) bundles the solver and 16 examples. Inspect waveforms with two cursors, measure spectra, compare runs and view [long mixed-signal captures](docs/mixed.md). Select **Verify** after a netlist solve to inspect coverage and jump to a failing sample with cursor A. A matching PCBCraft build can open a read-only probe snapshot and receive a selected probe back. The desktop app is separate from the 0.6.0 preview archive.
 
 ## Desktop preview verification
 

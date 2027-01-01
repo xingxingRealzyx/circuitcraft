@@ -89,7 +89,11 @@ def layout(root):
                 "unexpected macOS bundle metadata")
         version = info["CFBundleShortVersionString"]
         resources = prefix / "Resources"
-        for asset in ["index.html", "workbench.css", "workbench.js", "plot.js", "data.js"]:
+        assets = ["index.html", "workbench.css", "workbench.js", "plot.js", "data.js"]
+        index = member(root, resources / "ui/index.html").read_bytes()
+        if b"verification.js" in index:
+            assets.append("verification.js")
+        for asset in assets:
             require(member(root, resources / "ui" / asset).stat().st_size > 0, "empty workbench asset")
         require(isinstance(version, str) and os.access(app, os.X_OK), "invalid macOS desktop program")
         system = "macOS"
@@ -876,6 +880,8 @@ def check(root):
         doc = invoke(cli, tmp, ["--capabilities"])
         version = discovery(doc, invoke(cli, tmp, ["--version"]), app_version)
         verify = "verify" in doc["commands"]
+        if system == "macOS" and b"verification.js" in (app.parents[1]/"Resources/ui/index.html").read_bytes():
+            require(verify, "verification UI needs the verify command")
         if verify:
             require(doc["commands"]["verify"] == "circuitcraft.verification/1",
                     "incompatible verification protocol")

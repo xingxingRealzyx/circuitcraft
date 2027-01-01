@@ -11,6 +11,7 @@
     <link rel="stylesheet" href="workbench.css" />
     <script defer src="data.js"></script>
     <script defer src="plot.js"></script>
+    <script defer src="verification.js"></script>
     <script defer src="workbench.js"></script>
   </head>
   <body>
@@ -80,6 +81,7 @@
       <section id="center">
         <nav>
           <div id="tabs"></div>
+          <button id="verify" data-z="数值核验" data-e="Verify" aria-controls="audit" hidden></button>
           <button id="pin"></button>
         </nav>
         <article id="view" hidden>
@@ -131,6 +133,13 @@
           <div id="summary"></div>
         </div>
         <button id="fft"></button>
+        <section id="audit" hidden>
+          <div class="line">
+            <b data-z="数值核验" data-e="Verification"></b>
+            <button id="closeAudit" data-z="关闭" data-e="Close"></button>
+          </div>
+          <div id="auditBody"></div>
+        </section>
       </aside>
     </main>
     <footer><span id="status" role="status"></span><span id="info"></span></footer>

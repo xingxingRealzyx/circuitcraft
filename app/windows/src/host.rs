@@ -122,17 +122,30 @@ fn allow(command: &str, matrix: &str, size: usize) -> bool {
     matches!(matrix, "auto" | "dense" | "sparse")
         && matches!(
             command,
-            "solve" | "trace" | "spectrum" | "study" | "mixed" | "periodic" | "stability"
+            "solve"
+                | "verify"
+                | "trace"
+                | "spectrum"
+                | "study"
+                | "mixed"
+                | "periodic"
+                | "stability"
         )
-        && size as u64 <= MIB * if command == "solve" { 2 } else { 6 }
+        && size as u64
+            <= MIB
+                * if matches!(command, "solve" | "verify") {
+                    2
+                } else {
+                    6
+                }
 }
 fn compatible(c: &Value, command: &str, matrix: &str, size: usize) -> bool {
-    let format = if command == "solve" {
-        "result"
-    } else {
-        command
+    let format = match command {
+        "solve" => "result",
+        "verify" => "verification",
+        _ => command,
     };
-    let key = if command == "solve" {
+    let key = if matches!(command, "solve" | "verify") {
         "netlist_bytes"
     } else {
         "request_bytes"
@@ -230,7 +243,9 @@ fn invoke(
         let _ = child.kill();
         let _ = child.wait();
     })?;
-    if !status.success() {
+    // Only verify exits with 2 for a completed report with numerical violations.
+    let audit = args.first() == Some(&"verify");
+    if !(status.success() || audit && status.code() == Some(2)) {
         err.rewind()?;
         let msg = read(err, MIB)?;
         return Err(io::Error::other(if msg.trim().is_empty() {
@@ -240,7 +255,19 @@ fn invoke(
         }));
     }
     out.rewind()?;
-    read(out, max_bytes)
+    let text = read(out, max_bytes)?;
+    if audit {
+        let doc: Value = serde_json::from_str(&text).map_err(|_| invalid())?;
+        if doc["format"] != "circuitcraft.verification/1"
+            || !matches!(
+                (status.code(), doc["status"].as_str()),
+                (Some(0), Some("pass" | "partial" | "not_checked")) | (Some(2), Some("fail"))
+            )
+        {
+            return Err(invalid());
+        }
+    }
+    Ok(text)
 }
 pub fn run(cli: &Path, p: &Value, stop: &AtomicBool) -> Result<Value> {
     let command = p["name"].as_str().ok_or_else(invalid)?;
@@ -269,7 +296,16 @@ pub fn run(cli: &Path, p: &Value, stop: &AtomicBool) -> Result<Value> {
         96 * MIB,
     )?;
     let digest = format!("{:x}", Sha256::digest(input.as_bytes()));
-    Ok(json!({"text":text,"version":VERSION,"digest":digest,"status":"ok"}))
+    let result_digest = if command == "solve" {
+        let payload = text.strip_suffix('\n').unwrap_or(&text);
+        let payload = payload.strip_suffix('\r').unwrap_or(payload);
+        format!("{:x}", Sha256::digest(payload.as_bytes()))
+    } else {
+        String::new()
+    };
+    Ok(
+        json!({"text":text,"version":VERSION,"digest":digest,"resultDigest":result_digest,"status":"ok"}),
+    )
 }
 
 #[cfg(test)]
@@ -331,6 +367,21 @@ mod tests {
             let answer: Value = serde_json::from_str(r["text"].as_str().unwrap()).unwrap();
             assert_eq!(answer["version"], VERSION);
             assert_eq!(answer["input_sha256"], r["digest"]);
+            let verify = |deck: &str| {
+                run(
+                    Path::new(&path),
+                    &json!({"name":"verify","matrix":"auto","text":deck}),
+                    &AtomicBool::new(false),
+                )
+                .map(|v| serde_json::from_str::<Value>(v["text"].as_str().unwrap()).unwrap())
+            };
+            let audit = verify(include_str!("../../../examples/orion-reset.cir")).unwrap();
+            assert_eq!(audit["result_sha256"], r["resultDigest"]);
+            assert_eq!(audit["status"], "pass");
+            let bad = "precision\nVref lo 0 1e9\nV1 in lo PWL(0 0 1m 1m)\nR1 in a 1k\nC1 a lo 1u\n.tran 10u 1m\n.end";
+            assert_eq!(verify(bad).unwrap()["status"], "fail");
+            assert!(verify("floating\nI1 a 0 1\n.op\n.end").is_err());
+            assert!(!allow("verify", "auto", 2 * MIB as usize + 1));
         }
     }
 }

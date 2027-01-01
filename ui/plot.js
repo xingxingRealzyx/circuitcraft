@@ -14,6 +14,21 @@ function fmt(x, u = '', d = 5) {
   const [scale, unit] = prefix(x, u);
   return num(x / scale, d) + (unit ? ' ' + unit : '');
 }
+// A tiny ripple on a large DC bias may round every tick to the same
+// number. Label only that case relative to the exact, unpadded minimum.
+// Keep the transformed coordinates, readouts, CSV and raw samples absolute.
+function ordinate(low, high, count, unit, origin) {
+  const span = high - low;
+  function ticks(offset) {
+    const [scale, suffix] = prefix(Math.max(Math.abs(low - offset), Math.abs(high - offset)), unit);
+    const labels = Array.from({ length: count + 1 }, (_, j) =>
+      num((high - offset - (span * j) / count) / scale, 5));
+    return { labels, unit: suffix, offset };
+  }
+  const absolute = ticks(0);
+  return origin && span > 0 && finite(span) && new Set(absolute.labels).size <= count
+    ? ticks(origin) : absolute;
+}
 function nearest(x, q) {
   const asc = x[0] <= x.at(-1);
   let lo = 0,
@@ -156,9 +171,7 @@ class WavePlot {
     const css = getComputedStyle(el),
       color = (k) => css.getPropertyValue('--' + k).trim();
     const l = 63,
-      t = 28,
-      w = (this.w = W - l - 18),
-      h = H - t - 38;
+      w = (this.w = W - l - 18);
     const [lo, hi] = this.range;
     const f = (x) => (v.log ? Math.log10(x) : x);
     const x0 = f(v.x[lo]),
@@ -186,9 +199,15 @@ class WavePlot {
     }
     if (!finite(low)) low = high = 0;
     if (v.kind === 'spectrum' && ['V', 'A'].includes(this.lines[0].unit)) include(0);
+    const origin = low;
     let pad = (high - low) * 0.07 || Math.abs(high) * 0.1 || 1;
     low -= pad;
     high += pad;
+    const unit = this.phase ? '°' : this.lines[0].unit;
+    const count = v.kind === 'logic' ? 1 : Math.max(2, Math.floor((H - 66) / 64));
+    const axis = ordinate(low, high, count, unit, origin);
+    const t = axis.offset ? 43 : 28;
+    const h = H - t - 38;
     const ty = (y) => t + (h * (high - y)) / (high - low);
     function stroke(x1, y1, x2, y2, c, d = 1) {
       g.lineWidth = d;
@@ -200,17 +219,17 @@ class WavePlot {
     }
     g.font = '11px Menlo, monospace';
     g.fillStyle = color('muted');
-    const unit = this.phase ? '°' : this.lines[0].unit;
-    const [scale, yu] = prefix(Math.max(Math.abs(low), Math.abs(high)), unit);
-    const count = v.kind === 'logic' ? 1 : Math.max(2, Math.floor(h / 64));
+    if (axis.offset) {
+      g.textAlign = 'left';
+      g.fillText(axis.offset + ' ' + unit + ' + Δ', l, 12, w);
+    }
     g.textAlign = 'right';
     for (let j = 0; j <= count; j++) {
-      const tick = v.kind === 'logic' ? 1 - j : high - ((high - low) * j) / count;
-      const y = ty(tick);
+      const y = v.kind === 'logic' ? ty(1 - j) : t + (h * j) / count;
       stroke(l, y, l + w, y, color('grid'));
-      g.fillText(num(tick / scale, 5), l - 9, y + 4, l - 10);
+      g.fillText(v.kind === 'logic' ? 1 - j : axis.labels[j], l - 9, y + 4, l - 10);
     }
-    g.fillText(yu, l - 9, 14);
+    g.fillText((axis.offset ? 'Δ ' : '') + axis.unit, l - 9, t - 14);
     const steps = Math.min(Math.max(1, hi - lo), Math.max(2, Math.floor(w / 92)));
     for (let j = 0; j <= steps; j++) {
       if (lo === hi && j) break;
@@ -286,7 +305,7 @@ class WavePlot {
       g.setLineDash([]);
       g.fillStyle = c;
       g.textAlign = 'center';
-      if (!overlap || k === this.active) g.fillText(overlap ? 'A/B' : 'AB'[k], px, 17);
+      if (!overlap || k === this.active) g.fillText(overlap ? 'A/B' : 'AB'[k], px, t - 11);
       for (const s of this.lines) {
         if (!finite(s.y[i])) continue;
         g.beginPath();

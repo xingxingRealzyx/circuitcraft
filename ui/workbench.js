@@ -29,6 +29,7 @@ let seq = 0,
   error = '',
   filename = 'Untitled.cir',
   dirty = false;
+let audit = null;
 let original = null,
   report = null,
   frames = [],
@@ -126,6 +127,7 @@ function refresh() {
   $('pin').textContent = t('固定对比', 'Pin run') + (pins.length ? ' ' + pins.length + '/3' : '');
   $('fft').hidden = true;
   $('tabs').replaceChildren();
+  refreshAudit(ready);
   $('info').textContent = '';
   const notes = {
     empty: t('准备计算', 'Ready to simulate'),
@@ -157,6 +159,12 @@ function refresh() {
   frames.forEach((f, i) => {
     const b = el('button', t(...Results.labels[f.kind]));
     b.setAttribute('aria-pressed', i === page && !overlay);
+    if (audit?.open && audit.data && !overlay) {
+      const state = audit.data.analyses[i].status;
+      b.dataset.state = state;
+      b.title = b.textContent + ' · ' + Verification.label(state);
+      b.setAttribute('aria-label', b.title);
+    }
     b.onclick = () => {
       if (overlay && i === page) {
         restoreTime();
@@ -187,7 +195,7 @@ function refresh() {
   $('phase').hidden = v.kind !== 'ac';
   $('phase').textContent = phase ? t('相位', 'Phase') : t('幅值', 'Magnitude');
   $('phase').setAttribute('aria-pressed', phase);
-  $('run').disabled = busy || (snapshot && !!overlay);
+  if (!current?.verification) $('run').disabled = busy || (snapshot && !!overlay);
   const matrix = report.matrix || report.check?.matrix || report.source?.matrix;
   $('info').textContent =
     (matrix ? matrix.backend + '  ·  ' + matrix.unknowns + t(' 未知量', ' unknowns') + '    /    ' : '') +
@@ -326,14 +334,10 @@ function readout(p) {
   for (const s of p.lines) {
     const row = el('tr'),
       unit = phase ? '°' : v.kind === 'logic' ? '' : s.unit;
-    for (const z of [
-      s.name,
-      fmt(s.y[a], unit),
-      fmt(s.y[b], unit),
-      fmt(finite(s.y[a]) && finite(s.y[b]) ? s.y[b] - s.y[a] : null, unit),
-    ]) {
-      const cell = el('td', z);
-      cell.title = z;
+    const delta = finite(s.y[a]) && finite(s.y[b]) ? s.y[b] - s.y[a] : null;
+    for (const value of [s.name, s.y[a], s.y[b], delta]) {
+      const cell = el('td', fmt(value, unit));
+      cell.title = finite(value) ? (value + ' ' + unit).trim() : cell.textContent;
       row.append(cell);
     }
     row.style.color = 'var(--' + s.color + ')';
@@ -392,10 +396,73 @@ function readout(p) {
   for (const warn of v.warnings || [])
     field('提示', 'Note', typeof warn === 'string' ? diagnostic(warn) : JSON.stringify(warn));
 }
-function accept(data, raw) {
+function refreshAudit(ready) {
+  if (audit && audit.source !== report) audit = null;
+  const visible = ready && audit && !overlay && !snapshot;
+  const active = !!(visible && audit.open);
+  $('verify').hidden = !visible;
+  $('verify').disabled = !!current && !current.verification;
+  $('verify').setAttribute('aria-pressed', active);
+  $('verify').title = t('核验当前求解的所有分析', 'Verify all analyses in this run');
+  $('audit').hidden = !active;
+  $('inspect').classList.toggle('auditing', active);
+  if (active) Verification.render(audit, frames[page], page, locateAudit, verifyRun, () => run());
+  else $('auditBody').replaceChildren();
+}
+function locateAudit(index, sample) {
+  if (index >= 0) {
+    const v = frames[page];
+    if (v.lines[chosen].unit !== v.lines[index].unit || enabled.size >= 12) enabled.clear();
+    chosen = index;
+    enabled.add(index);
+    $('search').value = '';
+    signalPage = Math.floor(index / pageSize);
+  }
+  plot.active = 0;
+  plot.marks[0] = sample;
+  if (sample < plot.range[0] || sample > plot.range[1]) plot.range = [0, plot.v.x.length - 1];
+  refresh();
+}
+async function verifyRun() {
+  if (current || !audit || overlay || snapshot || mode !== 'ready') return;
+  const job = (current = { kind: 'run', verification: true, cancelled: false });
+  const target = audit;
+  Object.assign(target, { state: 'running', open: true, message: '', data: null });
+  refresh();
+  try {
+    const answer = await host('run', {
+      name: 'verify', text: $('code').value, matrix: $('matrix').value,
+    });
+    const doc = JSON.parse(answer.text);
+    if (target === audit && target.source === report && target.matrix === $('matrix').value &&
+        Verification.matches(doc, answer, report, target.digest, frames)) {
+      target.state = doc.status;
+      target.data = doc;
+    } else target.state = 'error';
+  } catch (e) {
+    target.state = 'error';
+    target.message = e.message;
+  } finally {
+    if (job.cancelled) Object.assign(target, { state: 'cancelled', data: null, message: '' });
+    if (current === job) current = null;
+    refresh();
+  }
+}
+function toggleAudit() {
+  if (!audit) return;
+  if (!audit.state) return verifyRun();
+  audit.open = !audit.open;
+  audit.view = null;
+  refresh();
+  if (!audit.open) $('verify').focus();
+}
+$('verify').onclick = $('closeAudit').onclick = toggleAudit;
+function accept(data, raw, digest) {
   const views = Results.views(data);
   if (!views.length) throw Error('No signals');
   report = data;
+  audit = data.format === 'circuitcraft.result/1' && !snapshot
+    ? { source: data, digest, matrix: $('matrix').value, open: false } : null;
   original = raw;
   frames = views;
   page = report.format === 'circuitcraft.result/1' ? views.length - 1 : 0;
@@ -408,6 +475,7 @@ async function run(fft = null) {
       current.cancelled = true;
       post({ action: 'cancel' });
       $('run').disabled = true;
+      if (current.verification) refreshAudit(true);
     }
     return;
   }
@@ -444,7 +512,7 @@ async function run(fft = null) {
       overlay = Results.views(data)[0];
       overlay.raw = answer.text;
       selectFrame();
-    } else accept(data, answer.text);
+    } else accept(data, answer.text, answer.resultDigest);
   } catch (e) {
     current = null;
     if (fft) {

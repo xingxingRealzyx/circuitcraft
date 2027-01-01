@@ -33,6 +33,8 @@ def verify(command, destination):
                 raise ValueError('incorrect desktop response')
 
     launch('workbench.js')
+    launch('verification.js')
+    print('Numerical verification: pass, partial, violations, cancel, provenance and cursor location passed')
     for kind, axis in [('op', [0]), ('tran', [0, 1e-4, 2e-4, 3e-4, 4e-4]),
                        ('ac', [10, 100, 1000]), ('dc', [5, 3, 1, -1])]:
         y = [[1, -i] if kind == 'ac' else i/10 for i in range(len(axis))]

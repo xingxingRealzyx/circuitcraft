@@ -67,6 +67,7 @@ target/release/circuitcraft solve examples/orion-reset.cir > target/reset.json
 - **P4 内部验证。** [独立桌面包与兼容性](docs/desktop-delivery.md)支持协议发现、输入与结果核对、[离线示例复验](docs/preview-checks.md)和[安装回退](docs/preview-install.md)。macOS 已运行[本机压力测试](docs/stress.md)及 PCBCraft 双向联动。Windows x64 已交叉编译，原生安装、WebView2 和交互仍待实机验证。
 - **P5 数值可信度。** [核验报告](docs/verification.md)可定位最差探针和样点，保留跳过原因，按输出摘要绑定求解结果。内测包增加示例数值复核，工程回归比较每项工况与角点。
 - **P6 参数校准。** [测量导入与留出验证](docs/calibration.md)区分实测和合成数据，报告参数可辨识性、验证集退化及不确定度。已用解析解和外部求解器复验三类电路。
+- **P7 工作台核验。** [数值核验面板](docs/desktop.md#数值核验)支持定位最差样点、查看缺项和返回原波形。亮暗主题、中英文和紧凑窗口共用当前求解结果。
 
 ## 更多命令行示例
 

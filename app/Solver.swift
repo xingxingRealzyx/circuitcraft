@@ -15,11 +15,11 @@ struct AnalysisJob {
     let input: Data
 
     init(_ command: String, matrix: String, text: String) throws {
-        guard ["solve", "trace", "spectrum", "study", "mixed", "periodic", "stability"].contains(command),
+        guard ["solve", "verify", "trace", "spectrum", "study", "mixed", "periodic", "stability"].contains(command),
               ["auto", "dense", "sparse"].contains(matrix) else {
             throw Problem(tr("不支持的分析模式", "Unsupported analysis mode"))
         }
-        guard text.utf8.count <= (command == "solve" ? 2 : 6) * 1024 * 1024 else {
+        guard text.utf8.count <= (["solve", "verify"].contains(command) ? 2 : 6) * 1024 * 1024 else {
             throw Problem(tr("输入过大，请缩小范围。", "Input too large. Reduce its scope."))
         }
         self.command = command
@@ -131,13 +131,24 @@ struct AnalysisJob {
             if exited && pipes.finished { break }
         }
         try check()
-        guard status.si_code == CLD_EXITED && status.si_status == 0 else {
+        // Only verify uses exit 2 for a complete report with numerical violations.
+        let audit = arguments.first == "verify"
+        guard status.si_code == CLD_EXITED,
+              status.si_status == 0 || (audit && status.si_status == 2) else {
             throw Problem(diagnostic.isEmpty ? tr("求解器已退出", "Solver exited")
                           : String(decoding: diagnostic, as: UTF8.self))
         }
         let bytes = UnsafeRawBufferPointer(start: mapping, count: used)
         guard sent == input.count, used > 0, let result = String(bytes: bytes, encoding: .utf8) else {
             throw Problem(tr("结果为空或不完整", "Empty or incomplete result"))
+        }
+        if audit {
+            let allowed = status.si_status == 2 ? ["fail"] : ["pass", "partial", "not_checked"]
+            guard let doc = try? JSONSerialization.jsonObject(with: Data(bytes)) as? [String:Any],
+                  doc["format"] as? String == "circuitcraft.verification/1",
+                  let state = doc["status"] as? String, allowed.contains(state) else {
+                throw Problem(tr("数值核验报告无效", "Invalid verification report"))
+            }
         }
         try check()
         return result

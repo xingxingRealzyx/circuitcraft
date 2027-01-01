@@ -5,11 +5,11 @@ const { readFileSync } = require('node:fs');
 const { join } = require('node:path');
 const vm = require('node:vm');
 
-const code = ['data.js', 'plot.js'].map((name) =>
+const code = ['data.js', 'plot.js', 'verification.js'].map((name) =>
   readFileSync(join(__dirname, '../../ui', name), 'utf8'),
 );
-const { nearest, envelope, Results } = vm.runInNewContext(
-  code.join('\n') + '\n({ nearest, envelope, Results })',
+const { nearest, envelope, Results, Verification, ordinate } = vm.runInNewContext(
+  code.join('\n') + '\n({ nearest, envelope, Results, Verification, ordinate })',
 );
 
 test('zero span, reverse DC sweeps and unequal sample intervals map to real samples', () => {
@@ -104,4 +104,63 @@ test('only the exact command, version and input may populate waveforms', () => {
     assert.equal(Results.verify(command, { ...answer, digest: 'c'.repeat(64) }, record), false);
     assert.equal(Results.verify(command, answer, { ...record, format: 'other' }), false);
   }
+});
+
+test('distinct vertical ticks survive a millivolt ripple on a gigavolt bias', () => {
+  for (const low of [1e9, -1e9]) {
+    const axis = ordinate(low - 7e-5, low + 0.00107, 5, 'V', low);
+    assert.equal(axis.offset, low);
+    assert.equal(axis.unit, 'mV');
+    assert.equal(new Set(axis.labels).size, 6);
+    assert.ok(Number(axis.labels[0]) > 1);
+    assert.ok(Number(axis.labels.at(-1)) < 0);
+  }
+  const ordinary = ordinate(0, 5, 5, 'V', 0.3);
+  assert.equal(ordinary.offset, 0);
+  assert.equal(ordinary.unit, 'V');
+  assert.deepEqual([...ordinary.labels], ['5', '4', '3', '2', '1', '0']);
+});
+
+test('verification refuses stale identity, axes, incomplete evidence and inconsistent counts', () => {
+  const digest = 'a'.repeat(64);
+  const answer = { version: '0.6.0', digest: 'b'.repeat(64) };
+  const solve = { input_sha256: answer.digest, version: answer.version, matrix: { backend: 'dense', unknowns: 3 } };
+  const views = [{ kind: 'dc', unit: 'V', x: [3, 2, 1] }];
+  const worst = { probe: 'in', sample: 1, at: 2, absolute_error: 0, allowed_error: 1e-12 };
+  const check = { id: 'kcl', status: 'pass', unit: 'A', checked: 3, skipped: 0, violations: 0, worst };
+  const doc = { ...solve, result_sha256: digest, format: 'circuitcraft.verification/1',
+    comparison_backend: 'sparse', status: 'pass', checked: 3, skipped: 0, violations: 0,
+    analyses: [{ index: 0, kind: 'dc', axis_unit: 'V', samples: 3, status: 'pass', checks: [check], diagnostics: [] }] };
+  const valid = (d) => Verification.matches(d, answer, solve, digest, views);
+  assert.ok(valid(doc));
+  for (const modify of [
+    (d) => d.result_sha256 = answer.digest,
+    (d) => d.input_sha256 = digest,
+    (d) => d.format = 'circuitcraft.verification/2',
+    (d) => d.version = '0.0.0',
+    (d) => d.matrix.backend = 'sparse',
+    (d) => d.analyses[0].index++,
+    (d) => d.analyses[0].samples++,
+    (d) => d.analyses[0].axis_unit = 'A',
+    (d) => d.analyses[0].checks[0].worst.sample = 3,
+    (d) => d.analyses[0].checks[0].worst.at = 1,
+    (d) => d.analyses[0].checks[0].worst.allowed_error = -1,
+    (d) => d.analyses[0].checks[0].worst.absolute_error = 1,
+    (d) => d.analyses[0].checks[0].worst = null,
+    (d) => d.analyses[0].checks[0].skipped = -1,
+    (d) => d.checked++,
+    (d) => d.skipped++,
+    (d) => d.violations++,
+    (d) => d.analyses.length = 0,
+    (d) => d.status = 'partial',
+  ]) {
+    const changed = structuredClone(doc);
+    modify(changed);
+    assert.equal(valid(changed), false, String(modify));
+  }
+  doc.skipped = check.skipped = 1;
+  doc.status = check.status = doc.analyses[0].status = 'partial';
+  assert.equal(valid(doc), false, 'missing skip reason');
+  check.reasons = { 'private branch current': 1 };
+  assert.ok(valid(doc));
 });

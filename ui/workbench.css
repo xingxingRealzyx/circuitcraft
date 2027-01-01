@@ -557,3 +557,114 @@ footer {
     padding: 0 5px;
   }
 }
+
+/* The verification pane borrows the inspector, leaving the plot and exports intact. */
+#verify, #pin {
+  flex: none;
+}
+#inspect.auditing > :not(#audit) {
+  display: none;
+}
+#audit, #auditBody {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  gap: 11px;
+}
+#auditBody {
+  overflow: auto;
+  padding: 2px;
+  gap: 8px;
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+#auditBody > * {
+  flex: none;
+}
+.audit-overview {
+  background: var(--selection);
+  border-radius: 7px;
+  padding: 11px;
+}
+.audit-overview b {
+  display: block;
+  margin-bottom: 5px;
+  font-size: 15px;
+}
+#auditBody details {
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 9px;
+}
+#auditBody summary {
+  cursor: pointer;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 3px;
+}
+#auditBody summary::-webkit-details-marker {
+  display: none;
+}
+#auditBody summary strong::before {
+  content: '▸ ';
+  color: var(--muted);
+}
+#auditBody details[open] summary strong::before {
+  content: '▾ ';
+}
+#auditBody summary span {
+  margin-left: auto;
+}
+#auditBody details[open] summary {
+  margin-bottom: 7px;
+}
+#auditBody details .audit-counts,
+.audit-value {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1px 8px;
+}
+.audit-value span {
+  margin-left: auto;
+  font-family: Menlo, Consolas, monospace;
+  font-size: 11px;
+}
+#auditBody details > strong {
+  display: block;
+  margin: 9px 0 4px;
+}
+#auditBody details button {
+  margin-top: 10px;
+  width: 100%;
+  color: var(--blue);
+}
+.audit-counts {
+  color: var(--muted);
+}
+.audit-status {
+  font-weight: 600;
+  color: var(--blue);
+}
+[data-state='pass'] > .audit-status,
+[data-state='pass'] > summary .audit-status,
+[data-state='pass'] > .audit-overview .audit-status {
+  color: var(--good);
+}
+.audit-note,
+[data-state='partial'] > .audit-status,
+[data-state='partial'] > summary .audit-status,
+[data-state='partial'] > .audit-overview .audit-status,
+[data-state='not_checked'] .audit-status,
+#tabs [data-state='partial'], #tabs [data-state='not_checked'] {
+  color: var(--warn);
+}
+[data-state='fail'] > .audit-status,
+[data-state='fail'] > summary .audit-status,
+[data-state='fail'] > .audit-overview .audit-status,
+[data-state='error'] .audit-status,
+#tabs [data-state='fail'] {
+  color: var(--danger);
+}

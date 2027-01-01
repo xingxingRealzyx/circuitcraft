@@ -197,9 +197,10 @@ final class Workbench: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScri
                 active = stop
                 let program = cli
                 DispatchQueue.global(qos:.userInitiated).async {
-                    let result = Result { () -> (String, String) in
+                    let result = Result { () -> (String, String, String) in
                         let digest = try Compatibility.validate(program, job: job, cancel: stop)
-                        return (try job.run(program, cancel: stop), digest)
+                        let text = try job.run(program, cancel: stop)
+                        return (text, digest, job.command == "solve" ? Compatibility.resultDigest(text) : "")
                     }
                     DispatchQueue.main.async {
                         self.active = nil
@@ -207,7 +208,8 @@ final class Workbench: NSObject, NSApplicationDelegate, NSWindowDelegate, WKScri
                         switch result {
                         case .success(let output):
                             self.send(["event":"reply", "id":id, "text":output.0, "status":"ok",
-                                       "digest":output.1, "version":Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""])
+                                       "digest":output.1, "resultDigest":output.2,
+                                       "version":Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? ""])
                         case .failure(let err):self.reply(id,err.localizedDescription,status:"error")
                         }
                     }

@@ -47,6 +47,10 @@ fn assets(path: &str) -> Response<Cow<'static, [u8]>> {
         ),
         "/workbench.css" => ("text/css", include_bytes!("../../../ui/workbench.css")),
         "/data.js" => ("text/javascript", include_bytes!("../../../ui/data.js")),
+        "/verification.js" => (
+            "text/javascript",
+            include_bytes!("../../../ui/verification.js"),
+        ),
         "/workbench.js" => (
             "text/javascript",
             include_bytes!("../../../ui/workbench.js"),

@@ -61,6 +61,18 @@ class PackageTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "settling.json"):
             preview.layout(self.root)
 
+    def test_verification_ui_requires_its_script_and_companion_command(self):
+        base = self.populate(True)
+        (base/"ui/index.html").write_text('<script src="verification.js"></script>')
+        with self.assertRaisesRegex(ValueError, "verification.js"):
+            preview.layout(self.root)
+        (base/"ui/verification.js").write_bytes(b"test")
+        with patch.object(preview.sys, "platform", "darwin"), patch.object(
+                preview, "invoke", side_effect=[dict(commands={}), "circuitcraft 0.6.0"]), patch.object(
+                preview, "discovery", return_value="0.6.0"):
+            with self.assertRaisesRegex(ValueError, "verify command"):
+                preview.check(self.root)
+
     def test_windows_pe_architecture(self):
         self.populate(False)
         self.assertEqual(preview.layout(self.root)[0], "Windows")
