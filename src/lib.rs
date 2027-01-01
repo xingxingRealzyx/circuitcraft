@@ -2,6 +2,7 @@
 //! Library callers provide inputs in memory. File lookup belongs to the CLI.
 mod axis;
 mod behavior;
+pub mod calibration;
 mod capabilities;
 pub use capabilities::capabilities;
 mod circuit;

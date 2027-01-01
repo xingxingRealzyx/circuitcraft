@@ -8,6 +8,7 @@ pub fn capabilities() -> Value {
         "product":"circuitcraft",
         "version":env!("CARGO_PKG_VERSION"),
         "commands":{
+            "calibrate":"circuitcraft.calibration/1",
             "verify":"circuitcraft.verification/1",
             "solve":"circuitcraft.result/1", "check":"circuitcraft.check/1",
             "trace":"circuitcraft.trace/1", "check-trace":"circuitcraft.trace-check/1",
@@ -21,6 +22,7 @@ pub fn capabilities() -> Value {
         "limits":{
             "max_unknowns":crate::MAX_UNKNOWNS, "dense_unknowns":crate::DENSE_LIMIT,
             "netlist_bytes":crate::MAX_INPUT_BYTES, "request_bytes":crate::study::MAX_REQUEST_BYTES,
+            "calibration_bytes":crate::calibration::MAX_REQUEST_BYTES,
             "max_points":crate::axis::MAX_POINTS
         }
     })

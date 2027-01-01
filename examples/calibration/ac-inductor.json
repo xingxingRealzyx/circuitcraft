@@ -1,0 +1,85 @@
+{
+  "netlist": "RL low-pass, synthetic reference L1=2mH\nVin in 0 AC 1\nL1 in out 1m\nR1 out 0 10\n.ac lin 401 100 4100\n.end\n",
+  "parameter": {
+    "reference": "L1",
+    "unit": "H",
+    "min": 0.0002,
+    "max": 0.005
+  },
+  "probe": {
+    "kind": "voltage",
+    "target": "out",
+    "unit": "V",
+    "axis_unit": "Hz"
+  },
+  "tolerance": {
+    "absolute": 0.0001,
+    "relative": 0.001
+  },
+  "fit": {
+    "source": {
+      "id": "analytical-ac-inductor-fit",
+      "kind": "synthetic"
+    },
+    "points": [
+      {
+        "at": 100,
+        "value": 0.992196615394,
+        "uncertainty": 2e-05
+      },
+      {
+        "at": 500,
+        "value": 0.846733015965,
+        "uncertainty": 2e-05
+      },
+      {
+        "at": 900,
+        "value": 0.662396821534,
+        "uncertainty": 2e-05
+      },
+      {
+        "at": 1800,
+        "value": 0.404344887648,
+        "uncertainty": 2e-05
+      },
+      {
+        "at": 3300,
+        "value": 0.234424233418,
+        "uncertainty": 2e-05
+      }
+    ]
+  },
+  "validation": {
+    "source": {
+      "id": "analytical-ac-inductor-validation",
+      "kind": "synthetic"
+    },
+    "points": [
+      {
+        "at": 230,
+        "value": 0.960678919568,
+        "uncertainty": 2e-05
+      },
+      {
+        "at": 700,
+        "value": 0.750845344286,
+        "uncertainty": 2e-05
+      },
+      {
+        "at": 1200,
+        "value": 0.552666988158,
+        "uncertainty": 2e-05
+      },
+      {
+        "at": 2100,
+        "value": 0.35435173935,
+        "uncertainty": 2e-05
+      },
+      {
+        "at": 4100,
+        "value": 0.190535691846,
+        "uncertainty": 2e-05
+      }
+    ]
+  }
+}

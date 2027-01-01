@@ -28,6 +28,7 @@ fn wire_names_match_the_actual_solver_for_every_analysis_family() {
     let profile = circuitcraft::capabilities();
     for (command, example) in [
         ("solve", "orion-reset.cir"),
+        ("calibrate", "calibration/rc-step.json"),
         ("verify", "orion-reset.cir"),
         ("check", "orion-reset.cir"),
         ("trace", "power/trace.json"),

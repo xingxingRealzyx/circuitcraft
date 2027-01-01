@@ -8,6 +8,8 @@ The development CLI supports [RV32 and 74HC functional simulation](docs/digital.
 
 The development CLI includes [numerical verification](docs/verification.md). Run `circuitcraft verify examples/orion-reset.cir` to inspect current balance, element equations, dense and sparse agreement, transient refinement and charge conservation. Exit code 2 preserves a failing JSON report. Read `status` even on exit 0 because coverage may be partial.
 
+Use `circuitcraft calibrate examples/calibration/rc-step.json` for [single-component fitting](docs/calibration.md) with reserved validation observations. The CSV adapter records measurement units and source digests. All supplied examples use synthetic data. Exit 2 keeps a diagnostic report for a failed or inconclusive fit.
+
 ## macOS workbench from source
 
 On a Mac with the command line developer tools and Rust installed, run `bash app/build.sh` followed by `open target/desktop/CircuitCraft.app`. This [local development build](docs/desktop.md) bundles the solver and 16 examples. Inspect waveforms with two cursors, measure spectra, compare runs and view [long mixed-signal captures](docs/mixed.md). A matching PCBCraft build can open a read-only probe snapshot and receive a selected probe back. The desktop app is separate from the 0.6.0 preview archive.

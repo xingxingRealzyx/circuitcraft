@@ -32,6 +32,7 @@ target/release/circuitcraft solve examples/orion-reset.cir > target/reset.json
 
 | 任务 | 命令 | 样例与使用说明 |
 | --- | --- | --- |
+| 用实测或合成记录校准单个 R、L 或 C | `calibrate` | [CSV 导入、拟合与独立验证](docs/calibration.md) |
 | 复核电流守恒、模型方程、时间步和矩阵一致性 | `verify` | [数值核验与覆盖范围](docs/verification.md) |
 | 验证启动峰值、负载阶跃、纹波及稳态 | `periodic`、`solve` | [同步降压与闭环 PI 控制](docs/power.md) |
 | 长瞬态只保存指定波形 | `check-trace`、`trace` | [探针请求](examples/power/trace.json)、[Gear 积分与诊断](docs/gear.md) |
@@ -65,6 +66,7 @@ target/release/circuitcraft solve examples/orion-reset.cir > target/reset.json
 - **P3 开发版。** [稀疏矩阵与规模复测](docs/matrix.md)覆盖 32,768 个未知量。[混合仿真](docs/mixed.md)支持长时反馈、按探针和时间窗口记录以及逐拍周期检查。[macOS 工作台](docs/desktop.md)可独立运行，也可从新版 PCBCraft 打开只读波形并返回定位。
 - **P4 内部验证。** [独立桌面包与兼容性](docs/desktop-delivery.md)支持协议发现、输入与结果核对、[离线示例复验](docs/preview-checks.md)和[安装回退](docs/preview-install.md)。macOS 已运行[本机压力测试](docs/stress.md)及 PCBCraft 双向联动。Windows x64 已交叉编译，原生安装、WebView2 和交互仍待实机验证。
 - **P5 数值可信度。** [核验报告](docs/verification.md)可定位最差探针和样点，保留跳过原因，按输出摘要绑定求解结果。内测包增加示例数值复核，工程回归比较每项工况与角点。
+- **P6 参数校准。** [测量导入与留出验证](docs/calibration.md)区分实测和合成数据，报告参数可辨识性、验证集退化及不确定度。已用解析解和外部求解器复验三类电路。
 
 ## 更多命令行示例
 

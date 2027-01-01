@@ -1,0 +1,19 @@
+{
+  "netlist": "RC startup, synthetic reference C1=1.2uF\nVin in 0 PWL(0 0 100u 3.3)\nR1 in out 1k\nC1 out 0 1u\n.tran 10u 6m\n.end\n",
+  "parameter": {
+    "reference": "C1",
+    "unit": "F",
+    "min": 5e-07,
+    "max": 2e-06
+  },
+  "probe": {
+    "kind": "voltage",
+    "target": "out",
+    "unit": "V",
+    "axis_unit": "s"
+  },
+  "tolerance": {
+    "absolute": 0.0002,
+    "relative": 0.001
+  }
+}

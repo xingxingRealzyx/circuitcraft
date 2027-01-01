@@ -1,0 +1,95 @@
+{
+  "netlist": "RC startup, synthetic reference C1=1.2uF\nVin in 0 PWL(0 0 100u 3.3)\nR1 in out 1k\nC1 out 0 1u\n.tran 10u 6m\n.end\n",
+  "parameter": {
+    "reference": "C1",
+    "unit": "F",
+    "min": 5e-07,
+    "max": 2e-06
+  },
+  "probe": {
+    "kind": "voltage",
+    "target": "out",
+    "unit": "V",
+    "axis_unit": "s"
+  },
+  "tolerance": {
+    "absolute": 0.0002,
+    "relative": 0.001
+  },
+  "fit": {
+    "source": {
+      "id": "analytical-rc-step-fit",
+      "kind": "synthetic"
+    },
+    "points": [
+      {
+        "at": 0.0001,
+        "value": 0.133758819321,
+        "uncertainty": 5e-05
+      },
+      {
+        "at": 0.0003,
+        "value": 0.619834703959,
+        "uncertainty": 5e-05
+      },
+      {
+        "at": 0.00075,
+        "value": 1.45795112664,
+        "uncertainty": 5e-05
+      },
+      {
+        "at": 0.00125,
+        "value": 2.08564653987,
+        "uncertainty": 5e-05
+      },
+      {
+        "at": 0.0025,
+        "value": 2.87149585302,
+        "uncertainty": 5e-05
+      },
+      {
+        "at": 0.0045,
+        "value": 3.21906602092,
+        "uncertainty": 5e-05
+      }
+    ]
+  },
+  "validation": {
+    "source": {
+      "id": "analytical-rc-step-validation",
+      "kind": "synthetic"
+    },
+    "points": [
+      {
+        "at": 0.0002,
+        "value": 0.386917486347,
+        "uncertainty": 5e-05
+      },
+      {
+        "at": 0.0005,
+        "value": 1.03128905722,
+        "uncertainty": 5e-05
+      },
+      {
+        "at": 0.001,
+        "value": 1.80437356834,
+        "uncertainty": 5e-05
+      },
+      {
+        "at": 0.0018,
+        "value": 2.53211978631,
+        "uncertainty": 5e-05
+      },
+      {
+        "at": 0.003,
+        "value": 3.0175126561,
+        "uncertainty": 5e-05
+      },
+      {
+        "at": 0.005,
+        "value": 3.24664503263,
+        "uncertainty": 5e-05
+      }
+    ]
+  }
+}
